@@ -160,7 +160,7 @@ updates:
   # keeps ``deps`` on purpose — those bumps do ship inside the wheel.)
   #
   # These PRs are gated: website-ci.yml triggers on ``website/**``, so every one
-  # runs ``npm ci --ignore-scripts``, ``astro check``, the Pagefind-inclusive
+  # runs ``npm ci --ignore-scripts``, ``npm run check``, the Pagefind-inclusive
   # build, and both link passes before it can merge.
   - package-ecosystem: "npm"
     directory: "/website"
@@ -201,5 +201,12 @@ updates:
       # for css-what's and domutils' 2026-12 advisories exist only in the majors
       # above. Drop it once an svgo release asks for css-select ^7 itself. It
       # needs no ignore here: neither package is a direct dependency.
+      #
+      # The fourth keeps astro2tsx, which type-checks the ``.astro`` files, on
+      # one @emnapi version. Its 0.1.6 pins 2.0.0-beta.3, but the runtime half
+      # otherwise resolves to sharp's 1.x and every file fails with
+      # "convertToTsx is not a function" (withastro/compiler-rs#258). The value
+      # has to match astro2tsx's own pin, so drop the entry when a release
+      # with that fix reaches the lock.
       - dependency-name: "esbuild"
       - dependency-name: "yaml"

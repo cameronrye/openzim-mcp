@@ -57,10 +57,10 @@ site-dev:  ## Serve the docs site with live reload at http://localhost:4321/open
 
 site-check:  ## Type-check the docs site without building it
 	@test -d website/node_modules || $(MAKE) site-install
-	cd website && npm exec --no-install -- astro check
+	cd website && npm run check
 
 site-build:  ## Build the documentation site (website/dist)
-	cd website && npm ci --ignore-scripts && npm exec --no-install -- astro check && npm run build
+	cd website && npm ci --ignore-scripts && npm run check && npm run build
 
 check-links:  ## Check docs links (needs `make site-build` first; add EXTERNAL=1 to probe URLs)
 	uv run python scripts/check_docs_links.py $(if $(EXTERNAL),--external,)

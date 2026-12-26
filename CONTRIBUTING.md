@@ -320,8 +320,8 @@ any PR that touches `website/`.
 ```bash
 make site-install            # npm ci (once; site-dev and site-check do it for you)
 make site-dev                # live-reload preview — see the note below
-make site-check              # astro check only, no build
-make site-build              # npm ci + astro check + astro build (what CI runs)
+make site-check              # type check only (astro sync + tsc), no build
+make site-build              # npm ci + type check + astro build (what CI runs)
 make check-links             # internal links and heading anchors
 make check-links EXTERNAL=1  # also probe every external URL
 ```

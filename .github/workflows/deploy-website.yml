@@ -52,7 +52,7 @@ jobs:
 
       - name: Type-check
         working-directory: website
-        run: npm exec --no-install -- astro check
+        run: npm run check
 
       - name: Build Astro site
         working-directory: website
