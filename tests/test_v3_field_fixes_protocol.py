@@ -385,7 +385,7 @@ def _plug_std_streams(
 
     ``hold_eof_until_answered`` withholds stdin's EOF until that request id
     has been answered. Only callers driving the *bare* SDK need it; the ones
-    going through this server's relay must not ask for it, because the relay
+    going through this server's wrapper must not ask for it, because the wrapper
     holding EOF open itself is the very behaviour they assert.
     """
     release = threading.Event() if hold_eof_until_answered is not None else None
@@ -440,9 +440,9 @@ async def _serve_stdio(
 ) -> list[dict[str, Any]]:
     """Everything the server writes to stdout for ``frames`` then EOF.
 
-    No stdin gate: this serves through ``run_stdio_async``, whose relay holds
+    No stdin gate: this serves through ``run_stdio_async``, whose wrapper holds
     EOF open itself until the requests it forwarded are answered. Gating stdin
-    here would hide a relay that stopped doing so.
+    here would hide a wrapper that stopped doing so.
     """
     config = OpenZimMcpConfig(allowed_directories=[str(tmp_path)], tool_mode="advanced")
     server = OpenZimMcpServer(config)
@@ -460,7 +460,7 @@ async def _serve_stdio_bare(
     hold_eof_until_answered: int,
     write_delay: float = 0.0,
 ) -> list[dict[str, Any]]:
-    """The same, served by the SDK's own ``stdio_server`` with no relay.
+    """The same, served by the SDK's own ``stdio_server`` with no wrapper.
 
     ``MCPServer.run_stdio_async`` minus this server's wiring, for the canaries
     that have to observe the upstream transport itself. The stdin gate is
@@ -498,6 +498,9 @@ async def test_stdio_answers_malformed_frames(
     timeout: the SDK's stdio reader forwards an undecodable line as a bare
     ``Exception`` item and the dispatcher drops it at debug level. The
     following well-formed ping must still be answered.
+
+    Each gets exactly one answer. From mcp 2.4 the SDK answers some of these
+    frames itself, so one that reached it would be answered twice.
     """
     opening = _MODERN_OPENING if modern else _LEGACY_OPENING
     responses = await _serve_stdio(
@@ -561,18 +564,21 @@ async def test_stdio_ignores_blank_lines(
 async def test_canary_sdk_stdio_still_drops_malformed_frames(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Fails the day the locked SDK answers malformed stdio frames itself.
+    """Fails the day the locked SDK answers undecodable lines and batches.
 
     This runs the SDK's own ``stdio_server`` under the lowlevel server —
-    ``MCPServer.run_stdio_async`` minus the repo's relay — and pins the
-    silence the relay exists to fill. When this fails: delete
+    ``MCPServer.run_stdio_async`` minus the repo's wrapper — and pins the
+    silence the wrapper exists to fill. (From mcp 2.4 the SDK answers a frame
+    it can recognise as a request; ``sdk_compat`` says what that leaves.)
+    When this fails, check the other two reasons listed there against the bare
+    SDK. If they are gone too: delete
     ``stdio_server_answering_malformed_frames`` from ``sdk_compat.py``, the
     ``run_stdio_async`` override in ``mcp_envelope.py``, and this test. Keep
     the wire tests above — they assert the behavior either way.
 
     The trailing ping is the liveness half of the signal: without it a server
     that died on the first malformed frame would satisfy "no errors on the
-    wire" and retire the relay by accident. It is answered by a *spawned*
+    wire" and retire the wrapper by accident. It is answered by a *spawned*
     handler, so stdin holds EOF back until that answer lands — see
     ``_ScriptedStdin`` for what the bare SDK does to it otherwise.
     """
@@ -625,14 +631,14 @@ async def test_canary_answers_trailing_ping_under_a_slow_stdout_writer(
 
 
 @pytest.mark.asyncio
-async def test_relay_answers_trailing_ping_under_a_slow_stdout_writer(
+async def test_wrapper_answers_trailing_ping_under_a_slow_stdout_writer(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The canary's neighbours need no stdin gate, and this is why.
 
     Every other stdio test here serves through ``run_stdio_async``, whose
-    relay holds EOF until the requests it forwarded are answered. Under the
-    same slow writer that costs the bare SDK its trailing answer, the relay
+    wrapper holds EOF until the requests it forwarded are answered. Under the
+    same slow writer that costs the bare SDK its trailing answer, the wrapper
     keeps it — so ``_serve_stdio`` can keep proving that drain rather than
     papering over its absence with a gate.
     """
@@ -644,7 +650,7 @@ async def test_relay_answers_trailing_ping_under_a_slow_stdout_writer(
     )
 
     assert len(_by_id(responses, 5)) == 1, (
-        "the relay abandoned a request it had already read; " f"got {responses!r}"
+        "the wrapper abandoned a request it had already read; " f"got {responses!r}"
     )
     assert "result" in _by_id(responses, 5)[0]
 

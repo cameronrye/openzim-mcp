@@ -44,8 +44,8 @@ def _mode_env(stateless_http: str) -> Dict[str, str]:
 def test_healthz_returns_ok(spawn_live_server, stateless_http: str) -> None:
     """``GET /healthz`` returns 200 on a freshly-started HTTP server.
 
-    In both modes: the stateless gate answers every non-POST method on the
-    MCP route, and a probe that strayed into it would pull every replica.
+    In both modes: a stateless server refuses every non-POST method on the
+    MCP route, and a probe that strayed into that would pull every replica.
     The startup line the deployment docs tell operators to check is read
     back from the process too, so the variable is known to have reached it.
     """
@@ -91,10 +91,9 @@ def test_stateless_handshake_sequence_over_a_real_socket(spawn_live_server) -> N
     on a body that never ends.
 
     Last, the server is stopped and its log read: the SDK's per-request
-    ``Terminating session: None`` must not be there. Read only once the
-    process has exited, because the SDK logs it after each response is sent,
-    and the filter that drops it has to be in place while uvicorn serves, not
-    merely by the time it returns.
+    ``Terminating session: None`` (written until mcp 2.4) must not be there.
+    Read only once the process has exited, because it came after each response
+    was sent.
     """
     srv = spawn_live_server(
         transport="http",

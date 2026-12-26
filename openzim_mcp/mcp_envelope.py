@@ -147,11 +147,12 @@ def _serialize_envelope(payload: dict) -> str:
     """Render an envelope exactly as the SDK's dict-return path does.
 
     ``func_metadata._convert_to_content`` serializes a non-str result with
-    ``pydantic_core.to_json(..., fallback=str, indent=2)``. Reusing the same
-    call keeps the body byte-for-byte identical to the pre-fix wire format, so
-    this stays a flag change rather than a payload change.
+    ``pydantic_core.to_json(..., fallback=str)``, compact since mcp 2.4 and
+    indented before it. Making the same call keeps an error body in the form
+    every success body has, so setting the flag stays the only difference;
+    ``tests/test_sdk_seam_audit.py`` compares the two through the SDK.
     """
-    return pydantic_core.to_json(payload, fallback=str, indent=2).decode()
+    return pydantic_core.to_json(payload, fallback=str).decode()
 
 
 def _validation_error_in_chain(exc: BaseException) -> ValidationError | None:
@@ -531,12 +532,11 @@ class EnvelopeAwareMCPServer(MCPServer):
         """Serve stdio through the frame-answering wrapper in ``sdk_compat``.
 
         Body-identical to the SDK's ``run_stdio_async`` except for the
-        transport context manager: the SDK's stdio server hands undecodable
-        and null-id lines to a dispatcher that drops them silently, and
-        cancels requests already read the moment stdin closes; the wrapper
-        answers the former with the JSON-RPC error the spec requires and
-        holds EOF until the latter are answered. Retire with the wrapper
-        (see ``sdk_compat`` for the canary).
+        transport context manager: the SDK's stdio server drops undecodable
+        lines and batches silently, and cancels requests already read the
+        moment stdin closes; the wrapper answers the former with the JSON-RPC
+        error the spec requires and holds EOF until the latter are answered.
+        Retire with the wrapper (see ``sdk_compat`` for the canary).
         """
         from .sdk_compat import stdio_server_answering_malformed_frames
 

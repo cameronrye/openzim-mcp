@@ -1,4 +1,4 @@
-"""Seam audit for the ``mcp[cli]>=2.3.0,<2.4`` range.
+"""Seam audit for the ``mcp[cli]>=2.4.0,<2.5`` range.
 
 The seams this server reaches into are all underscore-prefixed or otherwise
 outside upstream's documented compatibility promise (``VERSIONING.md``: it
@@ -48,8 +48,35 @@ server sends the client no requests); ``func_metadata``'s dict output model
 (no tool here declares structured output); and ``initialize`` omitting an
 empty ``capabilities.experimental``.
 
+Between 2.3.0 and 2.4.1:
+
+* the stdio reader answers a malformed *request* itself and still forwards the
+  failure, so ``sdk_compat`` now screens lines before the SDK sees them; the
+  wire tests in ``test_v3_field_fixes_protocol.py`` count the answers;
+* tool results are serialized as compact JSON. ``mcp_envelope`` renders error
+  bodies with a copy of that call, and ``TestErrorBodyRendering`` compares the
+  two;
+* ``TransportSecuritySettings`` can turn the Host check off and keep the Origin
+  check, which retired ``http_app``'s copy of the Origin rule. The rule itself
+  got stricter: duplicate headers are refused, a ``:*`` entry needs a numeric
+  port, and case no longer matters;
+* the stateless path refuses every method but POST and stopped logging
+  ``Terminating session: None``, which retired a gate branch and a log filter;
+* the SSE message endpoint refuses an unusable request id instead of accepting
+  and dropping it (``TestSseTransportSeam``);
+* a string sent for an optional text argument is no longer decoded as JSON, so
+  an entry really called ``null`` can be fetched. The string ``"null"`` for
+  ``zim_file_path`` is no longer read as "not given";
+* on the 2026-07-28 HTTP path a handler's own ``-32602`` (an unknown prompt or
+  resource) is sent with ``200``, no longer ``400``.
+
+Audited and found inert: the advertised schemas (byte-identical, because
+``schema_slimming`` already dropped the titles 2.4 stopped generating); the
+percent-encoded resource lookup (no static URI here needs encoding); and the
+new ``Server.add_method`` and extension hooks, which nothing here uses.
+
 ``TestStatelessHttpSeams`` pins what ``OPENZIM_MCP_STATELESS_HTTP`` (#452)
-leans on that its own tests cannot see past the gate and the log filter.
+leans on that its own tests do not drive.
 
 What is deliberately *not* here: the advertised schema footprint (already
 measured live and asserted against the allocation table in
@@ -350,8 +377,8 @@ class TestResourceReadSeam:
         assert ``isinstance(content, (str, bytes))``, which cannot fail:
         every static resource here is a ``FunctionResource``, and
         ``FunctionResource.read()`` JSON-encodes anything that is not already
-        ``str``/``bytes`` (``pydantic_core.to_json(result, fallback=str,
-        indent=2)``) before ``read_resource`` ever type-checks it. Verified:
+        ``str``/``bytes`` (``pydantic_core.to_json(result, fallback=str)``)
+        before ``read_resource`` ever type-checks it. Verified:
         making ``list_zim_files_resource`` return ``{"mutant": True}`` left
         that sweep green.
 
@@ -494,6 +521,106 @@ class TestSseTransportSeam:
 
         assert oversized.status_code == 413, oversized.text
         assert small.status_code != 413, small.text
+
+    @pytest.mark.asyncio
+    async def test_an_unusable_request_id_is_refused_not_dropped(
+        self, tmp_path: Path
+    ) -> None:
+        """What ``server.py``'s deprecation notice and the docs say SSE does.
+
+        Until mcp 2.4 these ids were taken with ``202`` and dropped. The
+        usable id is the control that the session is open and the 400 is about
+        the frame.
+        """
+        import anyio
+
+        app = self._sse_app(tmp_path)
+        endpoint = ""
+        opened = anyio.Event()
+
+        async def receive() -> dict[str, Any]:
+            await anyio.sleep_forever()
+            raise AssertionError("unreachable")  # pragma: no cover
+
+        async def send(message: Any) -> None:
+            nonlocal endpoint
+            for line in message.get("body", b"").decode().splitlines():
+                if line.startswith("data:") and not endpoint:
+                    endpoint = line[len("data:") :].strip()
+                    opened.set()
+
+        stream = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/sse",
+            "raw_path": b"/sse",
+            "root_path": "",
+            "query_string": b"",
+            "headers": [(b"host", b"127.0.0.1:8000")],
+            "client": ("127.0.0.1", 45678),
+            "server": ("127.0.0.1", 8000),
+        }
+        answers: dict[str, tuple[int, str]] = {}
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(app, stream, receive, send)
+            with anyio.fail_after(10):
+                await opened.wait()
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://127.0.0.1:8000",
+                ) as client:
+                    for request_id in ("null", "3.0", "3"):
+                        response = await client.post(
+                            endpoint,
+                            content='{"jsonrpc":"2.0","id":%s,"method":"ping"}'
+                            % request_id,
+                            headers={"content-type": "application/json"},
+                        )
+                        answers[request_id] = (response.status_code, response.text)
+            tg.cancel_scope.cancel()
+
+        assert answers == {
+            "null": (400, "Could not parse message"),
+            "3.0": (400, "Could not parse message"),
+            "3": (202, "Accepted"),
+        }
+
+
+class TestErrorBodyRendering:
+    """``mcp_envelope`` copies the SDK's serializer; the two must agree."""
+
+    @pytest.mark.asyncio
+    async def test_an_error_body_is_rendered_like_a_result_body(self) -> None:
+        """The same payload, once through the SDK and once through the envelope.
+
+        ``error_result`` builds its own text block, so nothing but this
+        notices when the SDK changes how it renders a dict, as 2.4 did.
+        """
+        from mcp.client import Client
+        from mcp.server.mcpserver import MCPServer
+
+        from openzim_mcp.mcp_envelope import error_result
+
+        payload = {
+            "error": True,
+            "operation": "probe",
+            "message": "не найдено",
+            "context": {"n": [1, 2], "none": None},
+        }
+        probe = MCPServer("render-probe")
+
+        @probe.tool()
+        async def render() -> dict:  # type: ignore[type-arg]
+            return payload
+
+        async with Client(probe) as client:
+            result = await client.call_tool("render", {})
+
+        assert result.is_error is False
+        assert _text(error_result(payload)) == _text(result)
 
 
 _LEGACY_HEADERS = {
@@ -727,99 +854,9 @@ class TestDeclaredRangeIsTheTestedRange:
 class TestStatelessHttpSeams:
     """What ``OPENZIM_MCP_STATELESS_HTTP`` leans on in the SDK.
 
-    Era routing ahead of the stateful/stateless switch is pinned where it
-    bites, in ``test_stateless_http.py``: a 2026-07-28 GET to a stateless
-    server must still reach the SDK's own 405. The two pins below cover what
-    http_app's own layers hide from that file — the gate answers every
-    stateless GET before the SDK can, and the log filter drops the record
-    before any handler sees it — so each drives the SDK's app with none of
-    those layers in front. If either behaviour moves, the layer built for it
-    is dead weight or misdirected, and the failure says which.
+    Everything a client can observe is pinned where it bites, in
+    ``test_stateless_http.py``. What is left is what a client cannot.
     """
-
-    @staticmethod
-    def _sdk_app(tmp_path: Path, *, stateless_http: bool) -> Any:
-        """The SDK's own app, built the way ``serve_streamable_http`` asks for it."""
-        server = OpenZimMcpServer(
-            OpenZimMcpConfig(allowed_directories=[str(tmp_path)], transport="http")
-        )
-        return server.mcp.streamable_http_app(
-            host=server.config.host,
-            transport_security=server._transport_security,
-            stateless_http=stateless_http,
-        )
-
-    def test_the_stateless_path_would_hold_a_sessionless_get_open(
-        self, tmp_path: Path
-    ) -> None:
-        """No session id means no session check, so a GET opens a stream.
-
-        The stateless transport's ``_validate_session`` passes when it has no
-        id of its own, so the GET handler answers ``200 text/event-stream``
-        and holds that stream — one nothing can ever write to — until the
-        client hangs up. That is the main reason the gate answers every
-        non-POST on a stateless server itself; the other is the ``Allow``
-        headers the SDK gets wrong there (none on a DELETE's 405, and
-        ``GET, POST, DELETE`` on the rest). Driven directly, hanging up as
-        soon as the stream starts.
-        """
-        from starlette.testclient import TestClient
-
-        from tests.test_stateless_http import _drive
-
-        app = self._sdk_app(tmp_path, stateless_http=True)
-        with TestClient(app, base_url="http://127.0.0.1") as client:
-            exchange = _drive(
-                client,
-                "GET",
-                {"accept": "text/event-stream", "mcp-protocol-version": "2025-11-25"},
-            )
-        assert exchange.status == 200 and exchange.is_event_stream, (
-            f"the SDK's stateless path now answers a sessionless GET with "
-            f"{exchange.status} {exchange.headers}: the stateless branch of "
-            "SessionlessRequestGateMiddleware exists mainly to stop a held "
-            "stream, so revisit it and its docstring (it still corrects the "
-            "SDK's Allow headers, unless those changed too)"
-        )
-
-    def test_each_stateless_request_logs_a_none_session_ending(
-        self, tmp_path: Path
-    ) -> None:
-        """The record http_app's filter drops, as the SDK really writes it.
-
-        ``terminate()`` runs once per stateless request and logs the transport's
-        session id, ``None`` there. The filter is lifted for the duration,
-        since serving any stateless app in this process installs it.
-        """
-        import logging
-
-        from starlette.testclient import TestClient
-
-        from openzim_mcp import http_app
-        from tests.test_stateless_http import NEGOTIATED, TOOLS_LIST, _collected
-
-        sdk_logger = logging.getLogger(http_app._SDK_TRANSPORT_LOGGER)
-        installed = http_app._STATELESS_TERMINATE_FILTER in sdk_logger.filters
-        level = sdk_logger.level
-        sdk_logger.removeFilter(http_app._STATELESS_TERMINATE_FILTER)
-        sdk_logger.setLevel(logging.INFO)
-        try:
-            app = self._sdk_app(tmp_path, stateless_http=True)
-            with _collected(http_app._SDK_TRANSPORT_LOGGER) as records:
-                with TestClient(app, base_url="http://127.0.0.1") as client:
-                    listed = client.post("/mcp", json=TOOLS_LIST, headers=NEGOTIATED)
-                    assert listed.status_code == 200, listed.text
-        finally:
-            sdk_logger.setLevel(level)
-            if installed:
-                sdk_logger.addFilter(http_app._STATELESS_TERMINATE_FILTER)
-
-        messages = [record.getMessage() for record in records]
-        assert http_app._STATELESS_TERMINATE_RECORD in messages, (
-            f"the SDK no longer logs {http_app._STATELESS_TERMINATE_RECORD!r} per "
-            f"stateless request (it logged {messages}): update or drop "
-            "http_app's _StatelessTerminateFilter"
-        )
 
     @pytest.mark.asyncio
     async def test_a_cancelled_stateless_request_leaves_no_task(self) -> None:

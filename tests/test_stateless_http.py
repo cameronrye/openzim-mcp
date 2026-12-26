@@ -53,7 +53,6 @@ import pytest
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 from starlette.testclient import TestClient
 
-from openzim_mcp import http_app
 from openzim_mcp.config import OpenZimMcpConfig
 from openzim_mcp.http_app import serve_streamable_http
 from openzim_mcp.server import OpenZimMcpServer
@@ -269,12 +268,11 @@ def _drive(
     )
 
 
-def _assert_refused_by_the_gate(exchange: _Exchange) -> None:
-    """The stateless gate's answer, told apart from every SDK answer.
+def _assert_refused(exchange: _Exchange) -> None:
+    """The stateless path's answer to a method it does not serve.
 
-    The SDK's own 405s carry an empty body (2026-07-28 path), no ``Allow``
-    header (a stateless DELETE) or ``Allow: GET, POST, DELETE`` (the rest),
-    and a GET it lets through is a ``200`` event stream.
+    Told apart from the 2026-07-28 path's ``405``, whose body is empty, and
+    from the stateful one's, which allows ``GET, POST, DELETE``.
     """
     assert exchange.returned, "the request was held open until the ceiling"
     assert exchange.status == 405, (exchange.status, exchange.headers, exchange.body)
@@ -482,7 +480,7 @@ class TestHandshakeEraWithoutSessions:
             assert _sessions(server) == {}
 
     def test_post_bodies_reach_the_sdk_unread(self, tmp_path: Path) -> None:
-        """Nothing is minted, so the gate has nothing to classify a body for.
+        """Nothing is minted, so no gate has to classify a body first.
 
         An undecodable body gets the SDK's own parse error rather than the
         stateful gate's ``Missing session ID``.
@@ -495,7 +493,11 @@ class TestHandshakeEraWithoutSessions:
 
 
 class TestEveryOtherMethodIsRefused:
-    """GET, DELETE and the rest: answered ``405``, ``Allow: POST``, by the gate."""
+    """GET, DELETE and the rest: answered ``405``, ``Allow: POST``.
+
+    By the SDK, from mcp 2.4. Until then this server's own gate had to, so
+    these also pin that nothing regressed when it went.
+    """
 
     @pytest.mark.parametrize("method", ["GET", "DELETE"])
     @pytest.mark.parametrize(
@@ -511,16 +513,15 @@ class TestEveryOtherMethodIsRefused:
     ) -> None:
         """No session means no stream to open and nothing to end.
 
-        Left to the SDK, a stateless GET is answered ``200 text/event-stream``
-        and held, empty, until the client hangs up — the long-lived stream
-        through every proxy hop this mode exists to remove. A client that
-        opens it regardless of session (the TypeScript SDK does, after
-        ``notifications/initialized``) treats ``405`` as "no stream here". A
-        stateless DELETE gets the SDK's ``405`` without the ``Allow`` header
-        RFC 9110 requires. An ``Mcp-Session-Id`` — say, one a stateful
-        replica issued before this one switched mode — changes neither, and
-        nor does which handshake revision the request names, or that it
-        names none: era routing reads a missing header as the handshake era.
+        Before mcp 2.4 the SDK answered a stateless GET ``200
+        text/event-stream`` and held it, empty, until the client hung up — the
+        long-lived stream through every proxy hop this mode exists to remove. A
+        client that opens it regardless of session (the TypeScript SDK does,
+        after ``notifications/initialized``) treats ``405`` as "no stream
+        here". An ``Mcp-Session-Id`` — say, one a stateful replica issued
+        before this one switched mode — changes neither, and nor does which
+        handshake revision the request names, or that it names none: era
+        routing reads a missing header as the handshake era.
         """
         client, server = _build_client(tmp_path, stateless_http=True)
         headers = _naming_era({"accept": "text/event-stream"}, version)
@@ -529,7 +530,7 @@ class TestEveryOtherMethodIsRefused:
         with client:
             exchange = _drive(client, method, headers)
             assert _sessions(server) == {}
-        _assert_refused_by_the_gate(exchange)
+        _assert_refused(exchange)
 
     @pytest.mark.parametrize("method", ["PUT", "PATCH", "HEAD", "OPTIONS"])
     @pytest.mark.parametrize("version", HANDSHAKE_ERAS, ids=HANDSHAKE_ERA_IDS)
@@ -538,16 +539,16 @@ class TestEveryOtherMethodIsRefused:
     ) -> None:
         """``Allow`` must list what the endpoint supports *here*: POST alone.
 
-        Passed through, these would reach the SDK's catch-all, which answers
-        ``Allow: GET, POST, DELETE`` — two of them refused on this server.
-        OPTIONS reaches the gate only because no CORS origins are configured;
+        The stateful path's catch-all says ``Allow: GET, POST, DELETE``, two
+        of them refused on this server.
+        OPTIONS gets this far only because no CORS origins are configured;
         with them, a preflight is the CORS layer's to answer. (HEAD's body is
         the server's to drop on the wire; the app's answer is the same 405.)
         """
         client, _server = _build_client(tmp_path, stateless_http=True)
         with client:
             exchange = _drive(client, method, _naming_era(HANDSHAKE_HEADERS, version))
-        _assert_refused_by_the_gate(exchange)
+        _assert_refused(exchange)
 
     @pytest.mark.parametrize(
         ("path", "status"),
@@ -555,13 +556,13 @@ class TestEveryOtherMethodIsRefused:
             ("/healthz", 200),
             ("/readyz", 200),
             ("/not-a-route", 404),
-            # Next to the MCP route rather than on it: the gate must match
-            # the path exactly, or a typo is blamed on the method.
+            # Next to the MCP route rather than on it: a typo must not be
+            # blamed on the method.
             ("/mcp/extra", 404),
             ("/mcpx", 404),
         ],
     )
-    def test_only_the_mcp_route_is_gated(
+    def test_only_the_mcp_route_refuses_a_get(
         self, tmp_path: Path, path: str, status: int
     ) -> None:
         """Probes and unrouted paths keep Starlette's answers.
@@ -600,7 +601,7 @@ class TestTheDocumentedModeCheck:
             exchange = _drive(client, "GET", {"accept": "*/*", "user-agent": "curl"})
             assert _sessions(server) == {}
         if status == 405:
-            _assert_refused_by_the_gate(exchange)
+            _assert_refused(exchange)
             return
         assert exchange.returned, "the request was held open until the ceiling"
         assert exchange.status == 400, (exchange.status, exchange.body)
@@ -661,13 +662,10 @@ class TestModernTrafficIsUnaffected:
         assert answers[0] == answers[1]
 
     def test_a_modern_get_gets_the_sdks_own_405(self, tmp_path: Path) -> None:
-        """The gate leaves the 2026-07-28 path's non-POST answers to the SDK.
+        """Era routing comes before the stateful/stateless switch.
 
-        Same status and ``Allow`` as the gate's, but the SDK's carries no
-        body: that is what shows the request reached it. Driven directly, so
-        an SDK that stopped routing the era ahead of its stateless switch —
-        and so answered this GET with the stateless path's held stream —
-        fails here instead of hanging.
+        Same status and ``Allow`` as the stateless path's refusal, but this
+        one carries no body: that is what shows which handler answered.
         """
         client, _server = _build_client(tmp_path, stateless_http=True)
         with client:
@@ -792,20 +790,21 @@ class TestEachReplicaNamesItsMode:
 
 
 class TestLogNoise:
-    """The SDK's per-request ``Terminating session: None`` line, filtered."""
+    """No ``Terminating session: None`` line per stateless request.
+
+    The SDK wrote one until mcp 2.4, and ``http_app`` filtered it out.
+    """
 
     SDK_LOGGER = "mcp.server.streamable_http"
 
     def test_stateless_requests_log_no_session_ending_and_sessions_still_do(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Both directions through one installed filter, on real traffic.
+        """Both directions, on real traffic.
 
-        Driven, not synthesised, so the filter is matched against the record
-        the SDK really writes: a changed message would bring the noise back
-        here. The stateful DELETE is the control that INFO records from that
-        logger reach a handler at all — without it, a raised level or a filter
-        that swallowed every termination would pass the first half.
+        The stateful DELETE is the control that INFO records from that logger
+        reach a handler at all — without it, a raised level would pass the
+        first half.
         """
         # The servers below configure logging from the environment, so an
         # ``OPENZIM_MCP_LOGGING__LEVEL`` above INFO left in the shell would
@@ -815,7 +814,7 @@ class TestLogNoise:
         level_before = sdk_logger.level
         stateless, _ = _build_client(tmp_path / "on", stateless_http=True)
         stateful, _ = _build_client(tmp_path / "off")
-        # Raising the level instead would hide the module's DEBUG output too.
+        # Serving must not quieten the SDK's logger to get there.
         assert sdk_logger.level == level_before
         assert sdk_logger.isEnabledFor(logging.INFO)
 
@@ -841,50 +840,6 @@ class TestLogNoise:
             if record.getMessage().startswith("Terminating session:")
         ]
         assert terminations == [f"Terminating session: {session_id}"], terminations
-
-    def test_the_filter_is_in_place_before_serving_starts(self, tmp_path: Path) -> None:
-        """uvicorn blocks inside ``runner`` until shutdown, so the filter goes in first.
-
-        Installed after it, the filter would only start dropping records once
-        the server had stopped, every request in between logging the noise
-        again — and a runner that returns at once, as ``_build_client``'s
-        does, would never notice. So the SDK's two records are written from
-        inside the runner, the moment serving would begin: the ``None`` one
-        must be dropped there, and a real session's must still get through.
-        """
-        sdk_logger = logging.getLogger(self.SDK_LOGGER)
-        terminate_filter = http_app._STATELESS_TERMINATE_FILTER
-        was_installed = terminate_filter in sdk_logger.filters
-        level = sdk_logger.level
-        # Lifted first: any stateless app built earlier in this process
-        # installed it, which would pass this test for the wrong reason.
-        sdk_logger.removeFilter(terminate_filter)
-        sdk_logger.setLevel(logging.INFO)
-        server = _server(tmp_path, stateless_http=True)
-        session_id = uuid4().hex
-
-        def runner(app: Any, host: str, port: int) -> None:
-            sdk_logger.info("Terminating session: None")
-            sdk_logger.info("Terminating session: %s", session_id)
-
-        try:
-            with _collected(self.SDK_LOGGER) as records:
-                serve_streamable_http(server, runner=runner)
-        finally:
-            sdk_logger.setLevel(level)
-            if not was_installed:
-                sdk_logger.removeFilter(terminate_filter)
-        assert [record.getMessage() for record in records] == [
-            f"Terminating session: {session_id}"
-        ]
-
-    def test_the_filter_is_installed_once(self, tmp_path: Path) -> None:
-        """Serving twice, or building several apps, must not stack filters."""
-        sdk_logger = logging.getLogger(self.SDK_LOGGER)
-        _build_client(tmp_path / "first", stateless_http=True)
-        installed = list(sdk_logger.filters)
-        _build_client(tmp_path / "second", stateless_http=True)
-        assert sdk_logger.filters == installed
 
 
 class TestWhatTheSessionCarried:
@@ -1041,7 +996,9 @@ _SDK_SURFACE: Dict[str, Dict[str, Tuple[str, ...]]] = {
             "send_log_message",
             "send_progress_notification",
         ),
-        _REQUEST_SCOPED: ("report_progress",),
+        # ``notify`` (2.4) sends a custom notification, always on the
+        # response stream of the request being handled.
+        _REQUEST_SCOPED: ("notify", "report_progress"),
         _SENDS_NOTHING: ("check_client_capability",),
     },
     "mcp.server.connection:Connection": {

@@ -1024,8 +1024,9 @@ class TestTheFrameGateCoversStreamableHttpOnly:
     HTTP. The deprecated ``sse`` transport is served by
     ``MCPServer.run(transport="sse")``, which builds and runs its own ASGI
     app inside the SDK, so no middleware added by ``serve_streamable_http``
-    reaches it: over SSE an unusable request id is still accepted with 202
-    and dropped, which is the shape fid 107's own repro recorded there.
+    reaches it. Until mcp 2.4 that meant an unusable request id was accepted
+    with 202 and dropped, the shape fid 107's own repro recorded there; the SDK
+    now refuses it, with a bare 400 that does not say what is wrong.
 
     Wiring it means reimplementing ``run_sse_async``'s uvicorn and
     transport-security setup for a transport already deprecated for removal
@@ -1072,11 +1073,7 @@ class TestTheFrameGateCoversStreamableHttpOnly:
 
         source = inspect.getsource(server_mod.OpenZimMcpServer.run)
 
-        # Not a bare "202": the same three digits sit inside "2026-07-28"
-        # eight lines below, which is enough to make a loose assertion pass
-        # while the sentence it is checking has been reworded away.
-        assert "accepted with 202" in source, (
-            "the SSE deprecation notice no longer says what SSE does with an "
-            "unusable request id"
+        assert "400 'Could not parse" in source, (
+            "the SSE deprecation notice no longer says what SSE does with a "
+            "malformed frame; test_sdk_seam_audit.py pins what that is"
         )
-        assert "dropped" in source, source[-600:]

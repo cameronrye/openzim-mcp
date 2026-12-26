@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Tuple
 
 import pytest
-from mcp_types import INVALID_REQUEST
+from mcp_types import INVALID_REQUEST, PARSE_ERROR
 from starlette.testclient import TestClient
 
 from openzim_mcp.http_app import MCP_PATH
@@ -88,6 +88,53 @@ def test_malformed_frame_still_echoes_a_free_id(tmp_path: Path) -> None:
 
     (rejection,) = _by_id(responses, 9)
     assert rejection["error"]["code"] == INVALID_REQUEST
+
+
+def _nested_call(request_id: int, depth: int) -> str:
+    """A request whose id is readable but whose params nest ``depth`` deep."""
+    return '{"jsonrpc":"2.0","id":%d,"method":"ping","params":{"x":%s}}' % (
+        request_id,
+        "[" * depth + "]" * depth,
+    )
+
+
+def test_an_undecodable_request_keeps_the_id_that_can_be_read(tmp_path: Path) -> None:
+    """Nesting past pydantic's limit is a parse error with a client waiting on it.
+
+    The standard library still reads the line, id included, and the SDK's own
+    2.4 answer echoes that id. Answering ``null`` here would hide it.
+    """
+    responses, _returncode, stderr = _one_shot_stdio(
+        tmp_path, [*_LEGACY_OPENING, _nested_call(9, 400)]
+    )
+
+    (rejection,) = _by_id(responses, 9)
+    assert rejection["error"]["code"] == PARSE_ERROR, rejection
+    assert _by_id(responses, None) == [], stderr
+
+
+def test_a_line_too_deep_for_any_parser_does_not_end_the_server(
+    tmp_path: Path,
+) -> None:
+    """``json.loads`` raises ``RecursionError`` here, not a ``ValueError``.
+
+    It escaped the id check, ended the stdin reader and took the process with
+    it, so one line silenced every request after it.
+    """
+    responses, returncode, stderr = _one_shot_stdio(
+        tmp_path,
+        [
+            *_LEGACY_OPENING,
+            _nested_call(9, 200_000),
+            '{"jsonrpc":"2.0","id":10,"method":"ping"}',
+        ],
+    )
+
+    assert returncode == 0, stderr[-2000:]
+    (rejection,) = _by_id(responses, None)
+    assert rejection["error"]["code"] == PARSE_ERROR, rejection
+    (ping,) = _by_id(responses, 10)
+    assert "result" in ping, ping
 
 
 # --------------------------------------------------------------------------

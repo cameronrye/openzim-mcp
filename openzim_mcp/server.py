@@ -198,9 +198,9 @@ def _build_transport_security(
         # varies by reachable IP / container, so any Host allow-list would 421
         # every request. Disable DNS-rebinding Host validation — the auth token
         # (or the explicitly-acknowledged OPENZIM_MCP_INSECURE_DISABLE_AUTH) is
-        # the access gate here — and surface the trade-off loudly. The SDK
-        # drops its Origin check under the same flag; the HTTP app's
-        # TransportSecurityGateMiddleware keeps that half.
+        # the access gate here — and surface the trade-off loudly. An
+        # ``Origin`` does not vary by interface, and it is the header that
+        # gives a DNS-rebinding page away, so that half stays on.
         warning = (
             f"HTTP transport bound to {host} with no OPENZIM_MCP_ALLOWED_HOSTS "
             "set; disabling DNS-rebinding Host validation so direct-IP clients "
@@ -210,7 +210,7 @@ def _build_transport_security(
         )
         return (
             TransportSecuritySettings(
-                enable_dns_rebinding_protection=False,
+                validate_host=False,
                 allowed_hosts=allowed_hosts,
                 allowed_origins=allowed_origins,
             ),
@@ -622,10 +622,10 @@ class OpenZimMcpServer:
                         "Switch to --transport http (streamable HTTP): it is "
                         "the transport the current MCP revision specifies, "
                         "and the only network transport here that can "
-                        "enforce an auth token. It also classifies malformed "
-                        "JSON-RPC frames, which SSE does not: over SSE an "
-                        "unusable request id is accepted with 202 and then "
-                        "dropped, and the client waits forever."
+                        "enforce an auth token. It also answers a malformed "
+                        "JSON-RPC frame with an error saying what is wrong; "
+                        "SSE refuses one with a bare 400 'Could not parse "
+                        "message'."
                     )
                     http_app.check_safe_startup(self.config)
                     # The v2 SDK has no settings object: the SSE path takes
