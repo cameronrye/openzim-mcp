@@ -185,14 +185,14 @@ openzim_mcp = ["data/*.txt", "data/*.toml", "tools/*.md"]
 # extra and tooling: urllib3 (via requests, which fastembed, cachecontrol and
 # pip-audit use; three advisories, < 2.8.0), certifi (via httpx and
 # huggingface-hub; one, < 2026.10.19) and filelock (via huggingface-hub and
-# virtualenv; three, < 4.2.1). Dev only: virtualenv (via pre-commit; nineteen,
-# the last fixed in 21.14.9) and setuptools (via pbr, under
-# bandit-sarif-formatter; one, < 84.1.0). Drop each once its parent's own pin
-# guarantees the patched version. pillow (via fastembed, reranker extra only;
-# thirty-seven advisories, all fixed in 13.0.0) is floored at 13.0.0, which
-# fastembed admits from 0.9.1; every release the extra allows before that caps
-# it below 13, so the floor also holds the lock at fastembed >= 0.9.1. Drop it
-# once fastembed's own pin guarantees >= 13.0.0.
+# virtualenv; raised again in the 2026-12 round below). Dev only: virtualenv
+# (via pre-commit; nineteen, the last fixed in 21.14.9) and setuptools (via
+# pbr, under bandit-sarif-formatter; one, < 84.1.0). Drop each once its
+# parent's own pin guarantees the patched version. pillow (via fastembed,
+# reranker extra only; thirty-seven advisories, all fixed in 13.0.0) is floored
+# at 13.0.0, which fastembed admits from 0.9.1; every release the extra allows
+# before that caps it below 13, so the floor also holds the lock at
+# fastembed >= 0.9.1. Drop it once fastembed's own pin guarantees >= 13.0.0.
 #
 # msgpack is pulled in transitively via cachecontrol (under
 # pip-audit[filecache]); dev only, so neither the wheel nor the image carries
@@ -205,6 +205,11 @@ openzim_mcp = ["data/*.txt", "data/*.toml", "tools/*.md"]
 # The 2026-11 round, besides soupsieve above: opentelemetry-api (via mcp; one
 # advisory, CVE-2026-126360, quadratic-time traceparent parsing, < 1.45.2) is
 # floored at 1.45.2. Drop it once mcp's own pin guarantees >= 1.45.2.
+#
+# The 2026-12 round: filelock (thirty advisories, the last fixed in 4.3.0) is
+# floored at 4.3.0. Drop it once its parents' own pins guarantee >= 4.3.0.
+# pillow's one advisory from the same round has no fixed release;
+# .github/pip-audit-ignore.txt accepts it and says when to stop.
 constraint-dependencies = [
     "pyjwt>=2.15.0",
     "pip>=26.1.2",
@@ -215,7 +220,7 @@ constraint-dependencies = [
     "opentelemetry-api>=1.45.2",
     "urllib3>=2.8.0",
     "certifi>=2026.10.19",
-    "filelock>=4.2.1",
+    "filelock>=4.3.0",
     "virtualenv>=21.14.9",
     "setuptools>=84.1.0",
     "pillow>=13.0.0",
