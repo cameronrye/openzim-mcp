@@ -1,0 +1,21 @@
+# Advisories the pip-audit gate accepts, one ID per line, exactly as pip-audit
+# reports it. Read by the "Run pip-audit dependency scan" step in
+# .github/workflows/test.yml and by `make security`; tests/test_pip_audit_ignores.py
+# checks the file and fails once an entry's exit condition holds.
+#
+# Each block names the package, why the advisory cannot reach this server, and
+# the condition under which the block must be deleted. A new advisory against
+# the same package is NOT covered: the gate still fails on it.
+#
+# pillow 13.0.0: CVE-2026-137940 / GHSA-rr9w-vmjp-9cg9, published 2026-12-22
+# with no fixed release. ImageMath's integer divide and modulo trap on
+# INT32_MIN by -1, which crashes the process. pillow arrives solely through the
+# optional [reranker] extra, via fastembed, and nothing installed with it
+# imports ImageMath; the reranker scores text pairs, so no image data reaches
+# PIL at all. The Docker image installs no extras and ships no pillow.
+# Exit condition: a pillow release above 13.0.0. The fix is merged upstream
+# (python-pillow/Pillow#10641) and 13.1.0 is due 2027-01-02. Then delete this
+# block, run `uv lock --upgrade-package pillow` and raise the pillow floor in
+# pyproject.toml. It is the only block, so this file, its two consumers and its
+# test go with it.
+CVE-2026-137940
