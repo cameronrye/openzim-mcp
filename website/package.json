@@ -7,6 +7,7 @@
   },
   "scripts": {
     "dev": "astro dev",
+    "check": "astro sync && tsc --noEmit --runExternalCode",
     "build": "astro build && pagefind --site dist --output-subdir pagefind",
     "preview": "astro preview",
     "astro": "astro"
@@ -18,9 +19,9 @@
     "astro": "^7.5.3"
   },
   "devDependencies": {
-    "@astrojs/check": "^0.9.12",
+    "@astrojs/ts-content-mapper": "^0.2.1",
     "pagefind": "^1.6.0",
-    "typescript": "^6.0.3"
+    "typescript": "^7.1.2"
   },
   "overrides": {
     "esbuild": "^0.28.1",
@@ -28,6 +29,9 @@
     "svgo": {
       "css-select": "^7.0.0",
       "css-what": "^8.1.0"
+    },
+    "@astrojs/astro2tsx": {
+      "@emnapi/runtime": "2.0.0-beta.3"
     }
   }
 }

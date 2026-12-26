@@ -1,6 +1,6 @@
 name: Website CI
 
-# The deploy workflow only runs on push-to-main, so `astro check` — the site's
+# The deploy workflow only runs on push-to-main, so the type check — the site's
 # single build gate — never ran before a merge. A bad frontmatter `group`, an
 # unclosed MDX tag, or a link to a page that no longer exists merged green and
 # reddened the deploy instead. This runs the same build on the PR, plus the
@@ -64,7 +64,7 @@ jobs:
 
       - name: Type-check
         working-directory: website
-        run: npm exec --no-install -- astro check
+        run: npm run check
 
       - name: Build Astro site
         working-directory: website
