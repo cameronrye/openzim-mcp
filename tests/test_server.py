@@ -509,8 +509,6 @@ class TestOpenZimMcpServerMCPToolsIntegration:
             try:
                 return server.zim_operations.list_zim_files()
             except Exception as e:
-                import logging
-
                 logger = logging.getLogger(__name__)
                 logger.error(f"Error listing ZIM files: {e}")
                 return f"Error: Failed to list ZIM files: {e}"
@@ -540,8 +538,6 @@ class TestOpenZimMcpServerMCPToolsIntegration:
                     zim_file_path, query, limit, offset
                 )
             except Exception as e:
-                import logging
-
                 logger = logging.getLogger(__name__)
                 logger.error(f"Error searching ZIM file: {e}")
                 return f"Error: Search failed: {e}"
