@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.3](https://github.com/cameronrye/openzim-mcp/compare/v3.5.2...v3.5.3) (2026-12-26)
+
+
+### Fixed
+
+* **deps:** move to mcp 2.4, and keep one bad stdin line from ending the server ([#513](https://github.com/cameronrye/openzim-mcp/issues/513)) ([5eed039](https://github.com/cameronrye/openzim-mcp/commit/5eed039a3163e0a48fbdda2a78030023e9e87333))
+* keep reading "null" as "not given" in optional tool arguments ([#516](https://github.com/cameronrye/openzim-mcp/issues/516)) ([e19b46c](https://github.com/cameronrye/openzim-mcp/commit/e19b46c4cc9102d190435d3f7002f0b95a1fc0fc))
+
 ## [3.5.2](https://github.com/cameronrye/openzim-mcp/compare/v3.5.1...v3.5.2) (2026-11-25)
 
 
