@@ -7,10 +7,11 @@ Collapses ``get_server_health`` + ``get_server_configuration`` +
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 from ._common import (
     READ_ONLY_ANNOTATIONS,
+    OptionalText,
     enforce_rate_limit,
     load_description,
     tool_error_response,
@@ -29,7 +30,7 @@ def register(server: "OpenZimMcpServer") -> None:
     ops = AsyncZimOperations(server.zim_operations)
 
     @server.mcp.tool(description=_DESCRIPTION, annotations=READ_ONLY_ANNOTATIONS)
-    async def zim_health(zim_file_path: Optional[str] = None) -> Any:
+    async def zim_health(zim_file_path: OptionalText = None) -> Any:
         try:
             rl = enforce_rate_limit(server, "zim_health")
             if rl is not None:

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import pathlib
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Annotated, Any, Dict, Optional, Tuple
 
 from mcp.types import ToolAnnotations
+from pydantic import BeforeValidator
 
 from ..constants import MAX_SEARCH_RESULT_LIMIT
 from ..exceptions import (
@@ -37,6 +38,19 @@ _DESCRIPTIONS_DIR = pathlib.Path(__file__).parent
 # schema budget with a hard cap. Pinned by
 # ``tests/test_fr_tool_annotations.py``.
 READ_ONLY_ANNOTATIONS = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+
+
+def _null_means_not_given(value: Any) -> Any:
+    return None if value == "null" else value
+
+
+# An optional text argument for which the string ``"null"`` means "not given".
+# Some clients fill in every parameter and write the unused ones that way. The
+# SDK decoded it to ``None`` until mcp 2.4; now it arrives as text, and as a
+# ``zim_search`` filter that is zero results with nothing to say why. Plain
+# ``Optional[str]`` is for an argument where ``null`` can be a real value, as
+# in ``zim_get``'s ``entry_path``. The advertised schema is the same for both.
+OptionalText = Annotated[Optional[str], BeforeValidator(_null_means_not_given)]
 
 # A caller mistake is not a server fault. Every family here means "the request
 # was wrong and the same request will always be wrong": the process is healthy

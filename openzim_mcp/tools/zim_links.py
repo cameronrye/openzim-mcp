@@ -15,6 +15,7 @@ from ..responses import tool_error
 from ..zim.content import normalize_entry_path
 from ._common import (
     READ_ONLY_ANNOTATIONS,
+    OptionalText,
     blank_archive_path,
     cursor_context_mismatch,
     decode_cursor_state,
@@ -46,7 +47,7 @@ def register(server: "OpenZimMcpServer") -> None:
         entry_path: str,
         direction: Literal["outbound", "inbound", "related"] = "outbound",
         kind: Literal["internal", "external", "media"] = "internal",
-        cursor: Optional[str] = None,
+        cursor: OptionalText = None,
         limit: Optional[int] = None,
         offset: int = 0,
     ) -> Any:

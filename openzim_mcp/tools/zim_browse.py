@@ -14,6 +14,7 @@ from ..exceptions import OpenZimMcpCursorMismatchError
 from ..responses import tool_error
 from ._common import (
     READ_ONLY_ANNOTATIONS,
+    OptionalText,
     blank_archive_path,
     cursor_context_mismatch,
     decode_cursor_state,
@@ -53,7 +54,7 @@ def register(server: "OpenZimMcpServer") -> None:
         zim_file_path: str,
         namespace: str,
         mode: _ModeArg = "page",
-        cursor: Optional[str] = None,
+        cursor: OptionalText = None,
         limit: Optional[int] = None,
         offset: int = 0,
         include_assets: bool = False,

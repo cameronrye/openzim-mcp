@@ -45,6 +45,7 @@ from ..responses import tool_error
 from ..zim.search import demote_crawl_artefacts
 from ._common import (
     READ_ONLY_ANNOTATIONS,
+    OptionalText,
     enforce_rate_limit,
     load_description,
     tool_error_response,
@@ -93,13 +94,13 @@ def register(server: "OpenZimMcpServer") -> None:
     async def zim_search(
         query: str,
         mode: Literal["fulltext", "title", "suggest"] = "fulltext",
-        zim_file_path: Optional[str] = None,
+        zim_file_path: OptionalText = None,
         cross_file: bool = False,
-        namespace: Optional[str] = None,
-        content_type: Optional[str] = None,
+        namespace: OptionalText = None,
+        content_type: OptionalText = None,
         limit: Optional[int] = None,
         offset: int = 0,
-        cursor: Optional[str] = None,
+        cursor: OptionalText = None,
     ) -> Any:
         # Return type is intentionally Any: the dispatch returns one of
         # SearchResponse / SearchAllResponse / SearchWithFiltersResponse /

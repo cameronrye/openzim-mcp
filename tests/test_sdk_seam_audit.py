@@ -65,8 +65,9 @@ Between 2.3.0 and 2.4.1:
 * the SSE message endpoint refuses an unusable request id instead of accepting
   and dropping it (``TestSseTransportSeam``);
 * a string sent for an optional text argument is no longer decoded as JSON, so
-  an entry really called ``null`` can be fetched. The string ``"null"`` for
-  ``zim_file_path`` is no longer read as "not given";
+  an entry really called ``null`` can be fetched. Everywhere else ``"null"``
+  still means "not given": ``tools._common.OptionalText`` sees to it now, and
+  ``test_null_optional_arguments.py`` holds each argument to it;
 * on the 2026-07-28 HTTP path a handler's own ``-32602`` (an unknown prompt or
   resource) is sent with ``200``, no longer ``400``.
 

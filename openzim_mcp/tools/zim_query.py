@@ -25,6 +25,7 @@ from ..constants import MAX_QUERY_LENGTH, MAX_SEARCH_RESULT_LIMIT
 from ..responses import tool_error
 from ._common import (
     READ_ONLY_ANNOTATIONS,
+    OptionalText,
     enforce_rate_limit,
     load_description,
     tool_error_response,
@@ -55,11 +56,11 @@ def register(server: "OpenZimMcpServer") -> None:
     @server.mcp.tool(description=_DESCRIPTION, annotations=READ_ONLY_ANNOTATIONS)
     async def zim_query(
         query: str,
-        zim_file_path: Optional[str] = None,
+        zim_file_path: OptionalText = None,
         limit: Optional[int] = None,
         offset: int = 0,
         content_offset: int = 0,
-        cursor: Optional[str] = None,
+        cursor: OptionalText = None,
         max_content_length: Optional[int] = None,
         compact: bool = True,
         compact_budget: Optional[Union[str, int]] = None,
