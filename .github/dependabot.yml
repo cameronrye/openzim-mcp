@@ -195,5 +195,11 @@ updates:
       # edits ``dependencies``/``devDependencies`` — so a PR naming either of
       # these is a PR that changes nothing while looking like it did. Raising
       # the floor is a hand edit to the overrides block.
+      #
+      # The block's third entry moves svgo onto css-select 7 and css-what 8.
+      # svgo 4.1.0, the newest release, still asks for ^6 and ^7, and the fixes
+      # for css-what's and domutils' 2026-12 advisories exist only in the majors
+      # above. Drop it once an svgo release asks for css-select ^7 itself. It
+      # needs no ignore here: neither package is a direct dependency.
       - dependency-name: "esbuild"
       - dependency-name: "yaml"
