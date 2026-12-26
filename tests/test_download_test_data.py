@@ -157,7 +157,7 @@ class _ScriptedServer:
         self._http.server_close()
 
 
-@pytest.fixture()
+@pytest.fixture
 def waits(mod, monkeypatch):
     """Record the waits between attempts instead of sitting through them."""
     recorded = []
@@ -180,7 +180,8 @@ def test_a_passing_server_fault_is_retried(mod, tmp_path, waits, hiccup):
     assert ok is True
     assert dest.read_bytes() == server.BODY
     assert server.requests == 2
-    assert len(waits) == 1 and waits[0] > 0
+    assert len(waits) == 1
+    assert waits[0] > 0
 
 
 def test_retries_give_up_on_a_host_that_stays_down(mod, tmp_path, waits):
@@ -192,7 +193,8 @@ def test_retries_give_up_on_a_host_that_stays_down(mod, tmp_path, waits):
 
     assert ok is False
     assert server.requests == 4
-    assert len(waits) == 3 and waits == sorted(set(waits))
+    assert len(waits) == 3
+    assert waits == sorted(set(waits))
     assert list(tmp_path.iterdir()) == []
 
 
