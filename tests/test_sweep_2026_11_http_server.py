@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import pytest
 from pydantic import SecretStr
@@ -74,8 +74,8 @@ def _modern_request(
 class TestBindAllKeepsTheOriginCheck:
     """A bind-all host with no allowed hosts dropped the Origin check too.
 
-    The SDK runs its Host and Origin checks under one flag. A server bound to
-    ``0.0.0.0`` with no ``OPENZIM_MCP_ALLOWED_HOSTS`` turns that flag off,
+    The SDK ran its Host and Origin checks under one flag until mcp 2.4. A
+    server bound to ``0.0.0.0`` with no ``OPENZIM_MCP_ALLOWED_HOSTS`` turned it off,
     because a direct-IP ``Host`` varies by interface and any allow-list would
     421 every client — and with it went the Origin check, which nothing about
     the bind makes unknowable. On the documented Docker-bridge/LAN mode
@@ -83,7 +83,7 @@ class TestBindAllKeepsTheOriginCheck:
     ``http://evil.example:8000`` was answered 200 with tool output.
     """
 
-    # (cors_origins, Origin header or None, expected status)
+    # (cors_origins, Origin header(s) or None, expected status)
     _CASES = [
         ([], "http://evil.example:8000", 403),
         ([], None, 200),
@@ -91,11 +91,19 @@ class TestBindAllKeepsTheOriginCheck:
         (["https://app.example"], "https://evil.example", 403),
         # The SDK's ``:*`` wildcard-port form, which a loopback bind honours.
         (["http://localhost:*"], "http://localhost:5173", 200),
+        # What the SDK's rule gained in 2.4. A copy of the old rule, which a
+        # bind-all server used, disagreed on the first two.
+        (["https://app.example"], "HTTPS://App.Example", 200),
+        (["https://app.example"], ["https://app.example", "https://evil.example"], 403),
+        (["http://localhost:*"], "http://localhost:80.evil.example", 403),
     ]
 
     @staticmethod
     def _status(
-        tmp_path: Path, host: str, cors_origins: List[str], origin: Optional[str]
+        tmp_path: Path,
+        host: str,
+        cors_origins: List[str],
+        origin: Union[None, str, List[str]],
     ) -> int:
         overrides: Dict[str, Any] = {"host": host, "cors_origins": cors_origins}
         if host == "0.0.0.0":  # noqa: S104 - exercising the bind-all branch
@@ -106,10 +114,10 @@ class TestBindAllKeepsTheOriginCheck:
             base_url = "http://127.0.0.1:8791"
         server, app = _http_app(tmp_path, **overrides)
         body, headers = _modern_request("tools/list")
-        if origin is not None:
-            headers["Origin"] = origin
+        origins = [origin] if isinstance(origin, str) else origin or []
+        sent = [*headers.items(), *(("Origin", value) for value in origins)]
         with TestClient(app, base_url=base_url) as client:
-            response = client.post("/mcp", json=body, headers=headers)
+            response = client.post("/mcp", json=body, headers=sent)
         if response.status_code == 403:
             assert response.text == "Invalid Origin header", response.text
         else:
@@ -121,7 +129,7 @@ class TestBindAllKeepsTheOriginCheck:
         self,
         tmp_path: Path,
         cors_origins: List[str],
-        origin: Optional[str],
+        origin: Union[None, str, List[str]],
         expected: int,
     ) -> None:
         assert (
@@ -134,7 +142,7 @@ class TestBindAllKeepsTheOriginCheck:
         self,
         tmp_path: Path,
         cors_origins: List[str],
-        origin: Optional[str],
+        origin: Union[None, str, List[str]],
         expected: int,
     ) -> None:
         """On loopback the SDK checks Origin itself; the two must agree."""

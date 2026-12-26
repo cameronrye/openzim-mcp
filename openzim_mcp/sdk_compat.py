@@ -43,37 +43,34 @@ define, so a client that never pings cannot observe it.
 The second is :func:`stdio_server_answering_malformed_frames`, which wires
 around the SDK's stdio transport to fix three things its stdio path gets
 wrong. It is wiring rather than surgery, which is why it needs no
-private-dict access.
+private-dict access: the wrapper hands the SDK its stdin lines, and answers
+the ones the SDK would refuse before the SDK sees them.
 
-- Malformed frames. The SDK's stdio reader forwards any line
-  ``jsonrpc_message_adapter`` rejects — undecodable JSON, a JSON-RPC batch
-  array, a bare string, an object missing ``jsonrpc`` — as a bare
-  ``Exception`` item on the read stream, and the server-side dispatcher,
-  which installs no ``on_stream_exception`` observer, drops those items at
-  debug level. JSON-RPC 2.0 requires a ``-32700`` (id null) for a parse
-  failure and a ``-32600`` for an invalid Request object, and the SDK's own
-  HTTP transports do answer them; only the stdio path is silent, so a
-  hand-rolled client waiting on such an id hangs with no diagnostic
-  anywhere. The wrapper relays the read stream and answers the
-  ``Exception`` items on the write stream itself, so the serving loop never
-  sees them.
-- Unusable-id requests. The adapter ignores unknown members and types the
-  id as ``str | int``, so a request carrying ``"id": null`` — or ``3.0``,
-  ``1e21``, ``true``, an array, an object — validates as a *notification*
-  and vanishes. The wrapper feeds the SDK its stdin lines itself and answers
-  every such shape with ``-32600`` before the adapter can misread it.
-  ``rejection_for_http_body`` applies the same judgement to a request body,
-  which is how the HTTP transport (whose SDK path 202-accepts these frames
-  and then drops them) gets the same answers in the same words.
+- Malformed frames. JSON-RPC 2.0 requires a ``-32700`` (id null) for a parse
+  failure and a ``-32600`` for an invalid Request object. From mcp 2.4 the
+  SDK's stdio reader answers a line it can still recognise as a *request*
+  (an object with ``id`` and ``method``). It stays silent on the rest:
+  undecodable JSON, a JSON-RPC batch array, a bare string. A hand-rolled
+  client that sent one of those hangs with no diagnostic anywhere.
+- Borrowed ids. The answer the SDK does give echoes the frame's id without
+  asking whether a request with that id is still being handled, so the
+  client gets an error for a call that then also succeeds. The wrapper
+  answers those with a null id. It also says what is wrong in the words
+  ``rejection_for_http_body`` uses for the HTTP transport, where the SDK says
+  "Invalid request".
 - EOF. The dispatcher cancels every in-flight handler the instant its read
   stream ends, so a client that closes stdin right after its request —
   ``printf '<request>' | server`` — never gets the answer. The wrapper holds
-  the serving loop's EOF until the requests it forwarded have been answered
-  (bounded by ``STDIN_EOF_DRAIN_TIMEOUT_S``).
+  EOF back until the requests it passed on have been answered (bounded by
+  ``STDIN_EOF_DRAIN_TIMEOUT_S``).
+
+The SDK answers a refused request itself *and* still forwards the failure to
+the read stream, so a layer that answers from the read stream, as this one did
+until mcp 2.4, answers twice. That is why the screening sits in front.
 
 Retirement: the canary in ``tests/test_v3_field_fixes_protocol.py`` runs the
-SDK's stdio server bare and fails when it starts answering malformed
-frames; check the null-id and one-shot wire tests beside it against the
+SDK's stdio server bare and fails when it starts answering undecodable lines
+and batches; check the borrowed-id and one-shot wire tests against the
 bare SDK at the same time. When all three hold upstream, delete the wrapper
 and the ``run_stdio_async`` override in ``mcp_envelope.py``; the wire tests
 stay.
@@ -90,7 +87,6 @@ from types import TracebackType
 from typing import Any, cast
 
 import anyio
-from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 from mcp.server.stdio import stdio_server
 from mcp.shared._stream_protocols import ReadStream, WriteStream
 from mcp.shared.dispatcher import coerce_request_id
@@ -106,6 +102,7 @@ from mcp_types import (
     JSONRPCRequest,
     JSONRPCResponse,
     RequestId,
+    jsonrpc_message_adapter,
 )
 from mcp_types.methods import CLIENT_REQUESTS, SERVER_RESULTS
 from pydantic import ValidationError
@@ -172,7 +169,7 @@ def install_ping_keepalive_shim() -> bool:
     return added
 
 
-# One rejection vocabulary for both transports. The stdio relay and the HTTP
+# One rejection vocabulary for both transports. The stdio layer and the HTTP
 # body gate answer the same malformed shape with the same code and the same
 # sentence, so a client author reading either log learns the same thing —
 # rather than "batches are not supported by MCP (removed in 2025-06-18)" on
@@ -203,6 +200,25 @@ def _usable_request_id(value: Any) -> RequestId | None:
     return None
 
 
+def _recoverable_request_id(raw: Any) -> RequestId | None:
+    """The id of a request the standard library can read and pydantic cannot.
+
+    Nesting past pydantic's limit or a lone surrogate makes a line undecodable
+    to the SDK, yet the id beside it may be perfectly usable, and a client is
+    waiting on it.
+    """
+    try:
+        frame = json.loads(raw)
+        if not isinstance(frame, dict) or "method" not in frame:
+            return None
+        request_id = _usable_request_id(frame.get("id"))
+        if isinstance(request_id, str):
+            request_id.encode()  # a lone surrogate could not be sent back
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return request_id
+
+
 def _rejected_frame(errors: list[Any]) -> Any:
     """Recover the decoded frame from a shape-validation failure.
 
@@ -217,23 +233,18 @@ def _rejected_frame(errors: list[Any]) -> Any:
     return None
 
 
-def rejection_for_frame(exc: Exception) -> JSONRPCError | None:
-    """The JSON-RPC error a frame the transport could not decode deserves.
-
-    ``None`` means answer nothing: a blank line carries no request anyone is
-    waiting on, and answering it would turn a client's keepalive newlines
-    into a stream of ``-32700``s.
-    """
-    if not isinstance(exc, ValidationError):
-        return _rejection(INVALID_REQUEST, "Invalid Request", None)
+def rejection_for_frame(exc: ValidationError) -> JSONRPCError:
+    """The JSON-RPC error a line the SDK's adapter refused deserves."""
     errors = exc.errors()
     raw = next(
         (e.get("input") for e in errors if e.get("type") == "json_invalid"), None
     )
     if raw is not None:
-        if isinstance(raw, str) and not raw.strip():
-            return None
-        return _rejection(PARSE_ERROR, "Parse error: the line is not valid JSON", None)
+        return _rejection(
+            PARSE_ERROR,
+            "Parse error: the line is not valid JSON",
+            _recoverable_request_id(raw),
+        )
     frame = _rejected_frame(errors)
     if isinstance(frame, list):
         return _rejection(INVALID_REQUEST, _BATCH_UNSUPPORTED, None)
@@ -261,11 +272,10 @@ def invalid_request_id_rejection(frame: Any) -> JSONRPCError | None:
     The SDK's message adapter ignores members it does not know and types the
     id as ``str | int`` (strict, so not ``bool``), so a request carrying any
     other id — ``null``, ``3.0``, ``1e21``, ``true``, ``[1]``, ``{"a": 1}`` —
-    validates as a *notification* of the same method and is dropped without a
-    trace. A hand-rolled client waiting on such an id hangs with nothing in
-    either log to explain it, which is the exact failure this module exists to
-    remove; ``3.0`` is not contrived, because a whole number held in a float
-    is what several languages' JSON encoders emit.
+    validates as a *notification* of the same method. Until mcp 2.4 it was then
+    dropped without a trace; the SDK now answers "Invalid request", which does
+    not say that the id is the problem. ``3.0`` is not contrived, because a
+    whole number held in a float is what several languages' JSON encoders emit.
 
     JSON-RPC 2.0 and the MCP schema both define a request id as a string or an
     integer, so a frame with a ``method`` and any other id is an invalid
@@ -295,15 +305,16 @@ def invalid_request_id_rejection_for_line(line: str) -> JSONRPCError | None:
     """:func:`invalid_request_id_rejection` for one raw stdin line."""
     # The substring test only skips the parse; it must never decide the
     # answer. JSON escapes spell the same key without the substring
-    # (``"\u0069d"`` decodes to ``id``), and such a frame with a null id is
-    # one the SDK drops as a notification, so any line with a backslash is
+    # (``"\u0069d"`` decodes to ``id``), so any line with a backslash is
     # parsed.
     if '"id"' not in line and "\\" not in line:
         return None
     try:
         frame = json.loads(line)
-    except ValueError:
-        # The transport's own parse failure path answers these with -32700.
+    except (ValueError, RecursionError):
+        # Not decodable, so there is no id to judge: ``rejection_for_frame``
+        # answers it with -32700. ``RecursionError`` is a ``RuntimeError``,
+        # and escaping from here it would end the reader and the process.
         return None
     return invalid_request_id_rejection(frame)
 
@@ -313,14 +324,13 @@ def rejection_for_http_body(body: bytes) -> JSONRPCError | None:
 
     ``None`` means "let the SDK answer": the gate this backs must never turn
     away a body the transport would have served, so only shapes the SDK
-    already refuses (or silently drops) are classified here.
+    already refuses are classified here.
 
-    The SDK's HTTP path answers the envelope-level failures with ``-32602``
-    ("Invalid params" — wrong: the frame never got as far as params) and a
-    ~1.2 KB pydantic union dump complete with ``errors.pydantic.dev`` links,
-    while the unusable ids above it are ``202 Accepted`` and then dropped.
-    Both are worse than what stdio already says, so the shared sentences are
-    used on both transports rather than a second dialect per transport.
+    Until mcp 2.4 the SDK's HTTP path answered the envelope-level failures with
+    ``-32602`` and a ~1.2 KB pydantic union dump, and took an unusable id with
+    ``202 Accepted`` before dropping it. It now answers all of them ``-32600``
+    "Body must be a single JSON-RPC message", which is correct but names
+    neither the batch nor the id. The shared sentences do, on both transports.
 
     Undecodable JSON is deliberately *not* claimed: the SDK's in-session HTTP
     path already answers it with a correct ``-32700``, and so does the
@@ -360,57 +370,6 @@ async def _send_rejection(
         await write_stream.send(SessionMessage(rejection))
     except (anyio.ClosedResourceError, anyio.BrokenResourceError):
         logger.debug("dropped rejection for a malformed frame: write stream closed")
-
-
-async def _answer_rejected_frame(
-    exc: Exception,
-    write_stream: WriteStream[SessionMessage],
-    in_flight: "_InFlightRequests",
-) -> None:
-    rejection = rejection_for_frame(exc)
-    if rejection is None:
-        logger.debug("ignoring blank stdio line")
-        return
-    if rejection.id is not None and rejection.id in in_flight:
-        # A malformed frame may borrow the id of a request still being
-        # handled. Echoing it would answer that id twice — and the write
-        # stream retires whatever id it sees, so the live request would be
-        # dropped from the in-flight table and cancelled at EOF. The frame
-        # is not that request, so it is rejected with a null id instead.
-        rejection = _rejection(rejection.error.code, rejection.error.message, None)
-    await _send_rejection(rejection, write_stream)
-
-
-class _StdinFrames:
-    """Lines of ``sys.stdin`` for the SDK's reader, minus unusable-id requests.
-
-    Passed to ``stdio_server(stdin=...)`` so the shapes the SDK's adapter
-    misreads as notifications are answered before it can parse them; every
-    other line reaches the adapter verbatim. Decoding mirrors the SDK's own
-    stdin wrapper (UTF-8, undecodable bytes replaced, so a bad byte is a
-    -32700 rather than a dead reader). The rejection is written from the
-    reader itself, in line order, on the write stream ``answer_on`` binds
-    once the transport exists; reading waits for that binding rather than
-    for a scheduling accident.
-    """
-
-    def __init__(self) -> None:
-        self._write_stream: WriteStream[SessionMessage] | None = None
-        self._bound = anyio.Event()
-
-    def answer_on(self, write_stream: WriteStream[SessionMessage]) -> None:
-        self._write_stream = write_stream
-        self._bound.set()
-
-    async def __aiter__(self) -> AsyncIterator[str]:
-        await self._bound.wait()
-        async for raw in anyio.wrap_file(sys.stdin.buffer):
-            line = raw.decode("utf-8", errors="replace")
-            rejection = invalid_request_id_rejection_for_line(line)
-            if rejection is None:
-                yield line
-            elif self._write_stream is not None:
-                await _send_rejection(rejection, self._write_stream)
 
 
 class _InFlightRequests:
@@ -517,36 +476,73 @@ async def _drain_after_eof(in_flight: _InFlightRequests) -> None:
         )
 
 
-async def _relay_frames(
-    transport_read: ReadStream[SessionMessage | Exception],
-    sink: MemoryObjectSendStream[SessionMessage | Exception],
-    write_stream: WriteStream[SessionMessage],
-    in_flight: _InFlightRequests,
-) -> None:
-    """Forward decoded frames; answer the ones the transport could not decode.
+class _StdinFrames:
+    """Lines of ``sys.stdin`` for the SDK's reader, minus those it would refuse.
 
-    EOF on the transport stops the forwarding, and the sink — whose closing
-    is what ends the serving loop — closes only once the forwarded requests
-    have been answered (or the drain bound has passed).
+    Passed to ``stdio_server(stdin=...)``, the public seam for seeing a line
+    before the SDK does. Each line is judged here with the SDK's own adapter:
+    one that passes is noted as in flight and handed on verbatim, one that
+    does not is answered and never reaches the SDK, whose own answer would
+    make two. Decoding mirrors the SDK's stdin wrapper (UTF-8, undecodable
+    bytes replaced, so a bad byte is a -32700 rather than a dead reader).
+
+    Rejections are written from the reader itself, in line order, on the write
+    stream ``answer_on`` binds once the transport exists; reading waits for
+    that binding rather than for a scheduling accident. Noting a request
+    before yielding its line means a later line borrowing its id always finds
+    it in flight.
+
+    Ending the iteration is what ends the serving loop, so at EOF it first
+    waits for the requests already handed on to be answered.
     """
-    async with sink:
+
+    def __init__(self, in_flight: _InFlightRequests) -> None:
+        self._in_flight = in_flight
+        self._write_stream: WriteStream[SessionMessage] | None = None
+        self._bound = anyio.Event()
+
+    def answer_on(self, write_stream: WriteStream[SessionMessage]) -> None:
+        self._write_stream = write_stream
+        self._bound.set()
+
+    async def __aiter__(self) -> AsyncIterator[str]:
+        await self._bound.wait()
+        async for raw in anyio.wrap_file(sys.stdin.buffer):
+            line = raw.decode("utf-8", errors="replace")
+            if not line.strip():
+                # A keepalive newline: nobody is waiting on an answer to it.
+                continue
+            rejection = self._screen(line)
+            if rejection is None:
+                yield line
+            elif self._write_stream is not None:
+                await _send_rejection(rejection, self._write_stream)
+        await _drain_after_eof(self._in_flight)
+
+    def _screen(self, line: str) -> JSONRPCError | None:
+        """The error ``line`` deserves, or None once it is noted and good to go."""
+        rejection = invalid_request_id_rejection_for_line(line)
+        if rejection is not None:
+            return rejection
         try:
-            async for item in transport_read:
-                if isinstance(item, Exception):
-                    await _answer_rejected_frame(item, write_stream, in_flight)
-                    continue
-                in_flight.note_read(item.message)
-                await sink.send(item)
-        except (anyio.ClosedResourceError, anyio.BrokenResourceError):
-            # The serving loop closed its end first; EOF either way.
-            return
-        await _drain_after_eof(in_flight)
+            message = jsonrpc_message_adapter.validate_json(line, by_name=False)
+        except ValidationError as exc:
+            rejection = rejection_for_frame(exc)
+            if rejection.id is not None and rejection.id in self._in_flight:
+                # The frame borrows the id of a request still being handled.
+                # Echoing it would answer that id twice, and the write stream
+                # retires whatever id it sees, so the live request would be
+                # cancelled at EOF. The frame is not that request.
+                return _rejection(rejection.error.code, rejection.error.message, None)
+            return rejection
+        self._in_flight.note_read(message)
+        return None
 
 
 @asynccontextmanager
 async def stdio_server_answering_malformed_frames() -> AsyncIterator[
     tuple[
-        MemoryObjectReceiveStream[SessionMessage | Exception],
+        ReadStream[SessionMessage | Exception],
         WriteStream[SessionMessage],
     ]
 ]:
@@ -554,8 +550,8 @@ async def stdio_server_answering_malformed_frames() -> AsyncIterator[
     and whose stdin EOF waits for the requests already read to be answered.
 
     Same yield shape as the SDK's, so ``run_stdio_async`` swaps it in
-    unchanged. The relay is sequential, so a rejection is written before any
-    later frame is forwarded, and the error goes out on the transport's own
+    unchanged. Lines are screened one at a time, so a rejection is written
+    before any later line is read, and it goes out on the transport's own
     write stream — the stdio server diverts fd 1 while serving, so nothing
     else can reach the wire.
 
@@ -566,22 +562,12 @@ async def stdio_server_answering_malformed_frames() -> AsyncIterator[
     processes that read stdin, and this server has neither. fd 1, the one
     that shields the wire, is still claimed by the SDK.
     """
-    frames = _StdinFrames()
+    in_flight = _InFlightRequests()
+    frames = _StdinFrames(in_flight)
     async with stdio_server(stdin=cast(anyio.AsyncFile[str], frames)) as (
-        transport_read,
+        read_stream,
         transport_write,
     ):
-        in_flight = _InFlightRequests()
         write_stream = _AnsweringWriteStream(transport_write, in_flight)
         frames.answer_on(write_stream)
-        relay_send, relay_receive = anyio.create_memory_object_stream[
-            SessionMessage | Exception
-        ](0)
-        async with anyio.create_task_group() as task_group:
-            task_group.start_soon(
-                _relay_frames, transport_read, relay_send, write_stream, in_flight
-            )
-            try:
-                yield relay_receive, write_stream
-            finally:
-                task_group.cancel_scope.cancel()
+        yield read_stream, write_stream

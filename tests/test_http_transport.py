@@ -373,8 +373,8 @@ def test_serve_streamable_http_runs_safe_check_and_serves(
         transport_security=sentinel_security,
         stateless_http=False,
     )
-    # The sessionless gate is told the same mode the builder was: a gate left
-    # stateful in front of a stateless app is issue #452's failure.
+    # The sessionless gate belongs in front of a stateful app only: in front of
+    # a stateless one it is issue #452's failure (``test_stateless_http.py``).
     from openzim_mcp.http_app import SessionlessRequestGateMiddleware
 
     gate_calls = [
@@ -382,7 +382,7 @@ def test_serve_streamable_http_runs_safe_check_and_serves(
         for call in fake_app.add_middleware.call_args_list
         if call.args and call.args[0] is SessionlessRequestGateMiddleware
     ]
-    assert [call.kwargs for call in gate_calls] == [{"stateless": False}]
+    assert len(gate_calls) == 1
     # Auth + CORS middleware get added (auth always; CORS only if origins set)
     assert fake_app.add_middleware.called
 

@@ -129,7 +129,10 @@ def test_bind_all_without_allowed_hosts_disables_host_validation(tmp_path):
         auth_token="s3cret",
     )
     settings, warning = _build_transport_security(cfg)
-    assert settings.enable_dns_rebinding_protection is False
+    assert settings.validate_host is False
+    # Only the Host half: ``Origin`` is what gives a rebinding page away.
+    assert settings.enable_dns_rebinding_protection is True
+    assert settings.validate_origin is True
     assert warning is not None
     assert "ALLOWED_HOSTS" in warning
 
@@ -155,7 +158,7 @@ def test_bind_all_with_allowed_hosts_keeps_validation(tmp_path):
 
 
 def test_bind_all_server_constructs(tmp_path):
-    """A 0.0.0.0-bound http server builds without raising and disables protection.
+    """A 0.0.0.0-bound http server builds without raising and drops the Host check.
 
     The settings land on the server itself now (``_transport_security``) rather
     than on an MCP settings object, because the SDK takes them at serve time —
@@ -173,7 +176,8 @@ def test_bind_all_server_constructs(tmp_path):
     server = OpenZimMcpServer(cfg)
     sec = server._transport_security
     assert sec is not None
-    assert sec.enable_dns_rebinding_protection is False
+    assert sec.validate_host is False
+    assert sec.enable_dns_rebinding_protection is True
 
 
 # ---------------------------------------------------------------------------

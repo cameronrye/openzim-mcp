@@ -162,7 +162,7 @@ async def test_error_body_keeps_the_structured_envelope(
     it must not become a payload change that breaks parsing clients.
 
     The serializer is asserted against ``pydantic_core.to_json`` — the exact
-    call FastMCP's dict-return path used — rather than ``json.dumps``. The two
+    call the SDK's dict-return path makes — rather than ``json.dumps``. The two
     agree only on ASCII: ``json.dumps`` defaults to ``ensure_ascii=True`` and
     would escape a Cyrillic or CJK query to ``\\uXXXX``, silently changing the
     bytes for every non-English caller. Asserting against ``json.dumps`` here
@@ -177,7 +177,7 @@ async def test_error_body_keeps_the_structured_envelope(
     payload = json.loads(text)
     assert set(payload) >= {"error", "operation", "message"}
     assert isinstance(payload["message"], str) and payload["message"]
-    assert text == pydantic_core.to_json(payload, fallback=str, indent=2).decode()
+    assert text == pydantic_core.to_json(payload, fallback=str).decode()
     # Raw UTF-8 on the wire, as before the fix — not \\uXXXX escapes.
     assert query in text
 
