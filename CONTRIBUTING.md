@@ -38,7 +38,7 @@ Thank you for your interest in contributing to OpenZIM MCP! This document provid
 
 ### Prerequisites
 
-- **Python 3.12+** (Python 3.13 also supported)
+- **Python 3.12+** (3.13 and 3.14 also supported)
 - **uv** package manager (recommended) or pip
 - **Git** for version control
 

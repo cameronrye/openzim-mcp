@@ -29,14 +29,14 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python-version: ["3.12", "3.13"]
+        python-version: ["3.12", "3.13", "3.14"]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # uv takes the project interpreter from .python-version (3.12) on every
       # command, so installing the matrix version alone is not enough: the
-      # 3.13 legs installed 3.13 and ran everything on 3.12. `uv sync --python`
+      # 3.13 legs once installed 3.13 and ran everything on 3.12. `uv sync --python`
       # does not hold either, because the next bare `uv run` (every Makefile
       # target) rebuilds the venv from .python-version. setup-uv's
       # python-version exports UV_PYTHON to every later step and keys the
@@ -155,7 +155,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13"]
+        python-version: ["3.12", "3.13", "3.14"]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
