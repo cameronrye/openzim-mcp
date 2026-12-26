@@ -414,6 +414,73 @@ class TestUnusableRequestIdsAreAnswered:
         served = [r for r in responses if r.get("id") == 42]
         assert served and "result" in served[0], responses
 
+    @pytest.mark.parametrize(("raw_id", "_quoted"), UNUSABLE)
+    def test_http_accepts_a_notification_with_a_placeholder_id(
+        self, mcp_session: "tuple[TestClient, str]", raw_id: str, _quoted: str
+    ) -> None:
+        """Some clients write a notification's absent id as ``"id": null``.
+
+        Nobody waits for an answer to a notification, so there is nothing to
+        warn about, and refusing ``notifications/initialized`` can end the
+        connection. mcp 2.4 takes them too.
+        """
+        client, session_id = mcp_session
+        response = client.post(
+            "/mcp",
+            headers={**_HANDSHAKE_HEADERS, "Mcp-Session-Id": session_id},
+            content='{"jsonrpc":"2.0","id":%s,"method":"notifications/initialized"}'
+            % raw_id,
+        )
+
+        assert response.status_code == 202, response.text
+
+    @pytest.mark.parametrize(("raw_id", "_quoted"), UNUSABLE)
+    def test_stdio_accepts_a_notification_with_a_placeholder_id(
+        self, tmp_path: Path, raw_id: str, _quoted: str
+    ) -> None:
+        """The same on stdio, where any answer at all would be a stray one."""
+        responses = _one_shot_stdio_frames(
+            tmp_path,
+            [
+                _INITIALIZE,
+                '{"jsonrpc":"2.0","id":%s,"method":"notifications/initialized"}'
+                % raw_id,
+                '{"jsonrpc":"2.0","id":42,"method":"ping"}',
+            ],
+        )
+
+        assert [r for r in responses if "error" in r] == []
+        assert [r["id"] for r in responses if "result" in r][-1] == 42
+
+    def test_every_notification_is_excused_not_just_initialized(
+        self, mcp_session: "tuple[TestClient, str]"
+    ) -> None:
+        """A cancel that is refused leaves the call it was for running."""
+        client, session_id = mcp_session
+        response = client.post(
+            "/mcp",
+            headers={**_HANDSHAKE_HEADERS, "Mcp-Session-Id": session_id},
+            content='{"jsonrpc":"2.0","id":null,"method":"notifications/cancelled",'
+            '"params":{"requestId":99}}',
+        )
+
+        assert response.status_code == 202, response.text
+
+    @pytest.mark.parametrize("method", ['"roots/list_changed"', '"notifications"', "5"])
+    def test_only_the_notifications_prefix_is_excused(
+        self, mcp_session: "tuple[TestClient, str]", method: str
+    ) -> None:
+        """Anything else with an id is a request somebody is waiting on."""
+        client, session_id = mcp_session
+        response = client.post(
+            "/mcp",
+            headers={**_HANDSHAKE_HEADERS, "Mcp-Session-Id": session_id},
+            content='{"jsonrpc":"2.0","id":null,"method":%s}' % method,
+        )
+
+        assert response.status_code == 400, response.text
+        assert "a request id must be" in response.json()["error"]["message"]
+
 
 class TestResumeHeaderOpensAFreshStream:
     """fid 108 — GET with any non-empty ``Last-Event-ID`` was a 500 + traceback.
