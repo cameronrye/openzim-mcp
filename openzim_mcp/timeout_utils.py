@@ -118,8 +118,9 @@ class _DaemonExecutor(Executor):
         self._idle += 1
 
     def _work(self) -> None:
-        while self._run_next_call():
-            pass
+        running = True
+        while running:
+            running = self._run_next_call()
 
     def _run_next_call(self) -> bool:
         """Wait for a call and run it; False once the pool has shut down.
@@ -137,7 +138,8 @@ class _DaemonExecutor(Executor):
         try:
             if future.set_running_or_notify_cancel():
                 future.set_result(call())
-        except BaseException as error:  # noqa: B036 - re-raised in the caller
+        # Everything, SystemExit included: it is raised again in the caller.
+        except BaseException as error:  # NOSONAR  # noqa: B036
             future.set_exception(error)
         finally:
             # The error's traceback points at this frame. Left here, the future

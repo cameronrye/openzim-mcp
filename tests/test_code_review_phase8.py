@@ -152,8 +152,9 @@ def test_a_failure_reaches_the_caller_and_the_worker_survives(pool):
         raise error
 
     for error in (ValueError("bad"), SystemExit(3)):
+        failed = pool.submit(fail, error)
         with pytest.raises(type(error)):
-            pool.submit(fail, error).result(timeout=5)
+            failed.result(timeout=5)
     assert pool.submit(lambda: 42).result(timeout=5) == 42
 
 

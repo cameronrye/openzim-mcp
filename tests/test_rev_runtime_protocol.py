@@ -113,13 +113,17 @@ def test_an_undecodable_request_keeps_the_id_that_can_be_read(tmp_path: Path) ->
     assert _by_id(responses, None) == [], stderr
 
 
-def test_a_line_too_deep_for_any_parser_does_not_end_the_server(
+def test_a_line_nested_absurdly_deep_does_not_end_the_server(
     tmp_path: Path,
 ) -> None:
     """``json.loads`` raises ``RecursionError`` here, not a ``ValueError``.
 
     It escaped the id check, ended the stdin reader and took the process with
     it, so one line silenced every request after it.
+
+    Which id comes back depends on the interpreter: up to 3.13 the standard
+    library gives up at a fixed depth and the id is lost, while 3.14 goes as
+    deep as the thread's stack allows and may still read it.
     """
     responses, returncode, stderr = _one_shot_stdio(
         tmp_path,
@@ -131,7 +135,7 @@ def test_a_line_too_deep_for_any_parser_does_not_end_the_server(
     )
 
     assert returncode == 0, stderr[-2000:]
-    (rejection,) = _by_id(responses, None)
+    (rejection,) = _by_id(responses, None) + _by_id(responses, 9)
     assert rejection["error"]["code"] == PARSE_ERROR, rejection
     (ping,) = _by_id(responses, 10)
     assert "result" in ping, ping
