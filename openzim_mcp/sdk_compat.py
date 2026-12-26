@@ -282,6 +282,12 @@ def invalid_request_id_rejection(frame: Any) -> JSONRPCError | None:
     Request, answered with id null like the other -32600s here — there is no
     usable id to echo, which is the whole complaint.
 
+    A ``notifications/`` method is the exception, as it is in the SDK from mcp
+    2.4. Some clients write a notification's absent id as ``"id": null``; no
+    one is waiting for an answer, and refusing ``notifications/initialized``
+    can cost the client its connection. With a *usable* id the same method is
+    a request, and the SDK answers it as one.
+
     This helper leaves every frame without a ``method`` alone: an ``error``
     response with a null id is legal and passes through untouched, while a
     ``result`` response with a null id is rejected downstream by the SDK's
@@ -291,6 +297,9 @@ def invalid_request_id_rejection(frame: Any) -> JSONRPCError | None:
     if not (isinstance(frame, dict) and "method" in frame and "id" in frame):
         return None
     if _usable_request_id(frame["id"]) is not None:
+        return None
+    method = frame["method"]
+    if isinstance(method, str) and method.startswith("notifications/"):
         return None
     return _rejection(
         INVALID_REQUEST,
