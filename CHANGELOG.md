@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.3](https://github.com/cameronrye/openzim-mcp/compare/v3.5.2...v3.5.3) (2026-12-26)
+
+
+### Upgrade notes
+
+This release moves to mcp 2.4. No configuration needs to change.
+
+**Tool results are now compact JSON.** They were indented before. The content is
+the same, but anything that compares or parses the raw text by layout will
+notice.
+
+**`Host` and `Origin` checks over HTTP follow stricter rules.** Case no longer
+matters. A request that repeats either header is refused, and an allow-list
+entry ending in `:*` matches a numeric port only.
+
+**On the 2026-07-28 HTTP protocol, asking for an unknown prompt or resource
+returns status `200`.** It was `400`. The JSON-RPC error inside, `-32602`, is
+unchanged, so read that rather than the HTTP status.
+
+**On the deprecated `sse` transport, a request with an unusable id gets `400`.**
+It used to be accepted with `202` and never answered.
+
+
+### Fixed
+
+* **deps:** move to mcp 2.4, and keep one bad stdin line from ending the server ([#513](https://github.com/cameronrye/openzim-mcp/issues/513)) ([5eed039](https://github.com/cameronrye/openzim-mcp/commit/5eed039a3163e0a48fbdda2a78030023e9e87333))
+* keep reading "null" as "not given" in optional tool arguments ([#516](https://github.com/cameronrye/openzim-mcp/issues/516)) ([e19b46c](https://github.com/cameronrye/openzim-mcp/commit/e19b46c4cc9102d190435d3f7002f0b95a1fc0fc))
+
 ## [3.5.2](https://github.com/cameronrye/openzim-mcp/compare/v3.5.1...v3.5.2) (2026-11-25)
 
 
