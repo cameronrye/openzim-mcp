@@ -12,9 +12,10 @@ import json
 import logging
 import os
 import sys
+import time
 from pathlib import Path
-from typing import List, Optional
-from urllib.error import URLError
+from typing import Callable, List, Optional
+from urllib.error import HTTPError, URLError
 from urllib.request import urlretrieve
 
 
@@ -45,6 +46,11 @@ logger = logging.getLogger(__name__)
 
 # Base URL for zim-testing-suite repository
 BASE_URL = "https://raw.githubusercontent.com/openzim/zim-testing-suite/main/data"
+
+# Waits before the second, third and fourth attempt at a file. The host answers
+# some requests ``503 Backend.max_conn reached`` when it is busy and serves the
+# same file seconds later; without a retry, one of those fails a whole CI job.
+RETRY_DELAYS_S = (1, 3, 9)
 
 # Essential test files to download by category
 ESSENTIAL_FILES = {
@@ -123,8 +129,36 @@ def get_file_hash(file_path: Path) -> str:
     return sha256_hash.hexdigest()
 
 
+def _is_worth_retrying(exc: BaseException) -> bool:
+    """Tell a passing network or server fault from one a retry cannot fix."""
+    if isinstance(exc, HTTPError):
+        return exc.code == 429 or exc.code >= 500
+    return isinstance(exc, (URLError, ConnectionError, TimeoutError))
+
+
+def _fetch(
+    url: str, tmp_path: Path, reporthook: Callable[[int, int, int], None]
+) -> None:
+    """Fetch ``url`` into ``tmp_path``, retrying passing faults.
+
+    Raises whatever ended the last attempt.
+    """
+    for delay in (*RETRY_DELAYS_S, None):
+        try:
+            urlretrieve(url, tmp_path, reporthook=reporthook)
+            return
+        except BaseException as e:
+            # Remove the partial file so a retry starts clean and the corrupt
+            # bytes are never promoted to the destination.
+            tmp_path.unlink(missing_ok=True)
+            if delay is None or not _is_worth_retrying(e):
+                raise
+            logger.warning(f"[RETRY] {url}: {e}; trying again in {delay}s")
+            time.sleep(delay)
+
+
 def download_file(url: str, dest_path: Path, description: str) -> bool:
-    """Download a file from URL to destination path.
+    """Download a file from URL to destination path, retrying passing faults.
 
     Args:
         url: Source URL
@@ -158,13 +192,7 @@ def download_file(url: str, dest_path: Path, description: str) -> bool:
         # complete, already-downloaded file forever — and create_manifest() would
         # record the sha256 of the corrupt file as authoritative.
         tmp_path = dest_path.with_name(dest_path.name + ".part")
-        try:
-            urlretrieve(url, tmp_path, reporthook=progress_hook)
-        except BaseException:
-            # Remove the partial file so a retry starts clean and the corrupt
-            # bytes are never promoted to dest_path.
-            tmp_path.unlink(missing_ok=True)
-            raise
+        _fetch(url, tmp_path, progress_hook)
         os.replace(tmp_path, dest_path)
         logger.info(f"[OK] Downloaded: {dest_path.name}")
         return True

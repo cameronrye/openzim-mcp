@@ -1,8 +1,10 @@
-"""Regression tests for scripts/download_test_data.py atomic download (M34)."""
+"""Regression tests for scripts/download_test_data.py: atomic download (M34), retries."""
 
 import importlib.util
 import io
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -111,3 +113,108 @@ def test_successful_download_atomically_replaces(mod, tmp_path, monkeypatch):
     assert ok is True
     assert dest.read_bytes() == b"complete-zim-bytes"
     assert not (dest.parent / "small.zim.part").exists()
+
+
+class _ScriptedServer:
+    """A local HTTP server that gives each request the next scripted answer.
+
+    ``"cut"`` promises more bytes than it sends, like a dropped transfer, and
+    ``"hang up"`` closes the connection without answering. Requests past the end of the script repeat its last answer.
+    """
+
+    BODY = b"complete-zim-bytes"
+
+    def __init__(self, *answers):
+        self.requests = 0
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                answer = answers[min(outer.requests, len(answers) - 1)]
+                outer.requests += 1
+                if answer == "hang up":
+                    return
+                self.send_response(200 if answer == "cut" else answer)
+                sent = outer.BODY[:4] if answer == "cut" else outer.BODY
+                self.send_header("Content-Length", str(len(outer.BODY)))
+                self.end_headers()
+                self.wfile.write(sent)
+
+            def log_message(self, *args):
+                """Keep the test output clean."""
+
+        self._http = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._http.server_port}/small.zim"
+
+    def __enter__(self):
+        threading.Thread(
+            target=self._http.serve_forever, args=(0.01,), daemon=True
+        ).start()
+        return self
+
+    def __exit__(self, *exc):
+        self._http.shutdown()
+        self._http.server_close()
+
+
+@pytest.fixture()
+def waits(mod, monkeypatch):
+    """Record the waits between attempts instead of sitting through them."""
+    recorded = []
+    monkeypatch.setattr(mod.time, "sleep", recorded.append)
+    return recorded
+
+
+@pytest.mark.parametrize("hiccup", [503, 429, "cut", "hang up"])
+def test_a_passing_server_fault_is_retried(mod, tmp_path, waits, hiccup):
+    """One bad answer from the file host must not fail a whole CI job.
+
+    The host answers some requests ``503 Backend.max_conn reached`` when busy,
+    and serves the same file a moment later.
+    """
+    dest = tmp_path / "small.zim"
+
+    with _ScriptedServer(hiccup, 200) as server:
+        ok = mod.download_file(server.url, dest, "small")
+
+    assert ok is True
+    assert dest.read_bytes() == server.BODY
+    assert server.requests == 2
+    assert len(waits) == 1 and waits[0] > 0
+
+
+def test_retries_give_up_on_a_host_that_stays_down(mod, tmp_path, waits):
+    """The attempts are bounded, spaced further apart, and leave nothing behind."""
+    dest = tmp_path / "small.zim"
+
+    with _ScriptedServer(503) as server:
+        ok = mod.download_file(server.url, dest, "small")
+
+    assert ok is False
+    assert server.requests == 4
+    assert len(waits) == 3 and waits == sorted(set(waits))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_missing_file_is_not_retried(mod, tmp_path, waits):
+    """A 404 means the list here is wrong; asking again cannot fix that."""
+    with _ScriptedServer(404, 200) as server:
+        ok = mod.download_file(server.url, tmp_path / "small.zim", "small")
+
+    assert ok is False
+    assert server.requests == 1
+    assert waits == []
+
+
+@pytest.mark.parametrize(
+    ("fault", "expected"),
+    [
+        (TimeoutError("read timed out"), True),
+        (PermissionError("read-only directory"), False),
+        (OSError(28, "No space left on device"), False),
+        (KeyboardInterrupt(), False),
+    ],
+)
+def test_only_network_faults_are_worth_retrying(mod, fault, expected):
+    """A full disk or a Ctrl-C must stop the script, not start a countdown."""
+    assert mod._is_worth_retrying(fault) is expected
