@@ -306,8 +306,10 @@ def _render_tile(tile: _Tile, features: List[_Feature], has_entry: HasEntry) -> 
     lines = [
         f"# Map tile {tile.z}/{tile.x}/{tile.y}",
         "",
-        f"Covers latitude {south:.{places}f} to {north:.{places}f}, "
-        f"longitude {west:.{places}f} to {east:.{places}f}.",
+        (
+            f"Covers latitude {south:.{places}f} to {north:.{places}f}, "
+            f"longitude {west:.{places}f} to {east:.{places}f}."
+        ),
     ]
     nearby = _nearby(tile, has_entry)
     if nearby:

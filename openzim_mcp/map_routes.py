@@ -659,41 +659,55 @@ def _junctions(
         scale = 2 ** (_MAX_ZOOM - zoom)
         cell = _GRID * scale
         reach = scale * (_JOIN_UNITS if scale == 1 else _COARSE_JOIN_UNITS)
-        ends: Dict[_Spot, List[_Spot]] = defaultdict(list)
-        for spot in loose:
-            ends[spot[0] // cell, spot[1] // cell].append(spot)
+        numbers = [n for n, segment in enumerate(segments) if segment.zoom == zoom]
+        for number, joint in _met_at_ends(
+            segments, numbers, loose, reach, cell, checks
+        ):
+            if joint.a == joint.b:
+                cuts[number].append(joint.a)
+            else:
+                joints.append(joint)
         roads: Dict[_Spot, List[int]] = defaultdict(list)
-        for number, segment in enumerate(segments):
-            if segment.zoom != zoom:
-                continue
-            for at in _cells(segment.a, segment.b, 0, cell):
+        for number in numbers:
+            for at in _cells(segments[number].a, segments[number].b, 0, cell):
                 roads[at].append(number)
-            west, east = sorted((segment.a[0], segment.b[0]))
-            north, south = sorted((segment.a[1], segment.b[1]))
-            for at in _cells(segment.a, segment.b, reach, cell):
-                nearby = ends.get(at, ())
-                checks.spend(1 + len(nearby))
-                for spot in nearby:
-                    # Most of a cell is nowhere near the segment.
-                    if not (
-                        west - reach <= spot[0] <= east + reach
-                        and north - reach <= spot[1] <= south + reach
-                    ):
-                        continue
-                    joint = _meet_at_end(segment, spot, loose[spot], reach)
-                    if joint is None:
-                        continue
-                    if joint.a == joint.b:
-                        cuts[number].append(spot)
-                    else:
-                        joints.append(joint)
-        for at, numbers in roads.items():
-            for one, other, spot in _crossings(segments, numbers, checks):
+        for at, close in roads.items():
+            for one, other, spot in _crossings(segments, close, checks):
                 # The one cell that holds the crossing counts it.
                 if (spot[0] // cell, spot[1] // cell) == at:
                     cuts[one].append(spot)
                     cuts[other].append(spot)
     return cuts, joints
+
+
+def _met_at_ends(
+    segments: List[_Segment],
+    numbers: List[int],
+    loose: Dict[_Spot, _Segment],
+    reach: float,
+    cell: int,
+    checks: _Checks,
+) -> Iterator[Tuple[int, _Segment]]:
+    """Each segment, by its number, that the ``loose`` end of another meets."""
+    ends: Dict[_Spot, List[_Spot]] = defaultdict(list)
+    for spot in loose:
+        ends[spot[0] // cell, spot[1] // cell].append(spot)
+    for number in numbers:
+        segment = segments[number]
+        west, east = sorted((segment.a[0], segment.b[0]))
+        north, south = sorted((segment.a[1], segment.b[1]))
+        for at in _cells(segment.a, segment.b, reach, cell):
+            nearby = ends.get(at, ())
+            checks.spend(1 + len(nearby))
+            for spot in nearby:
+                # Most of a cell is nowhere near the segment.
+                if (
+                    west - reach <= spot[0] <= east + reach
+                    and north - reach <= spot[1] <= south + reach
+                ):
+                    joint = _meet_at_end(segment, spot, loose[spot], reach)
+                    if joint is not None:
+                        yield number, joint
 
 
 def _cells(a: _Spot, b: _Spot, reach: float, cell: int) -> Iterator[_Spot]:
@@ -1092,8 +1106,10 @@ def _render_steps(
         "",
         *(page or ["There are no more steps."]),
         "",
-        "Worked out from the roads drawn on the map. It holds no turn restrictions, "
-        "traffic or closures, so follow the signs.",
+        (
+            "Worked out from the roads drawn on the map. It holds no turn restrictions, "
+            "traffic or closures, so follow the signs."
+        ),
     ]
     return "\n".join(lines)
 

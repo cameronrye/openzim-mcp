@@ -744,20 +744,28 @@ def _front_page(archive: Archive) -> Optional[str]:
         f"# {about.get('Title') or 'Map'}",
         "",
         *([about["Description"], ""] if about.get("Description") else []),
-        "This archive is a map, made from OpenStreetMap data. It covers latitude "
-        f"{round(bounds.south, 4)} to {round(bounds.north, 4)} and longitude "
-        f"{round(bounds.west, 4)} to {round(east, 4)}.",
+        (
+            "This archive is a map, made from OpenStreetMap data. It covers latitude "
+            f"{round(bounds.south, 4)} to {round(bounds.north, 4)} and longitude "
+            f"{round(bounds.west, 4)} to {round(east, 4)}."
+        ),
         "",
         "Questions `zim_query` can answer from it:",
         "",
-        "- `where is <place>`, which can be a town, a shop, a street or anything "
-        "else named on the map",
+        (
+            "- `where is <place>`, which can be a town, a shop, a street or anything "
+            "else named on the map"
+        ),
         f"- `what is near <place>`, or `what is near {lat:.3f}, {lon:.3f}`",
-        "- `hospitals near <place>`, or any other kind: restaurants, hotels, "
-        "pharmacies, bus stops, streets, villages",
+        (
+            "- `hospitals near <place>`, or any other kind: restaurants, hotels, "
+            "pharmacies, bus stops, streets, villages"
+        ),
         "- `how far is <place> from <place>`",
-        "- `directions from <place> to <place>`, by car unless you add it: "
-        "`walk from <place> to <place>`, `cycle from <place> to <place>`",
+        (
+            "- `directions from <place> to <place>`, by car unless you add it: "
+            "`walk from <place> to <place>`, `cycle from <place> to <place>`"
+        ),
     ]
     tiles = tile_pointer(lat, lon, archive.has_entry_by_path)
     if tiles:
