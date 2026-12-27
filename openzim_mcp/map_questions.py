@@ -91,16 +91,45 @@ _NEAR = (
 )
 
 
-class MapQuestion(NamedTuple):
-    """What a query asks of a map: ``ask`` is "near", "in", "where" or "far".
+# What can come before "from" or "to" in a question about the way there, and how
+# the words that make it one say to travel.
+_ROUTE_WORDS = frozenset(
+    "a an best can distance do does far fastest find give how i is it long me most "
+    "one quickest shortest should show take the there time to we what what's would "
+    "you".split()
+)
+_ROUTE_HEADS = {
+    **dict.fromkeys(("directions", "get", "go", "journey", "route", "travel"), ""),
+    **dict.fromkeys(("trip", "way"), ""),
+    **dict.fromkeys(("drive", "driving"), "car"),
+    **dict.fromkeys(("hike", "hiking", "walk", "walking"), "foot"),
+    **dict.fromkeys(("bike", "biking", "cycle", "cycling"), "bike"),
+}
+_ROUTE_TAILS = {
+    ("by", "bicycle"): "bike",
+    ("by", "bike"): "bike",
+    ("by", "car"): "car",
+    ("by", "foot"): "foot",
+    ("cycling",): "bike",
+    ("driving",): "car",
+    ("on", "foot"): "foot",
+    ("walking",): "foot",
+}
 
-    ``place`` is where to start. ``what`` is the kind of place wanted there; for
-    "far" it is the place to measure from.
+
+class MapQuestion(NamedTuple):
+    """What a query asks of a map.
+
+    ``ask`` is "near", "in", "where", "far" or "route". ``place`` is where to
+    start. ``what`` is the kind of place wanted there; for "far" and "route" it
+    is the place to start from, ``place`` is the other end, and ``mode`` is how
+    to travel a route: "car", "foot" or "bike".
     """
 
     ask: str
     what: str
     place: str
+    mode: str = ""
 
 
 def parse_map_question(query: str) -> Optional[MapQuestion]:
@@ -117,6 +146,9 @@ def parse_map_question(query: str) -> Optional[MapQuestion]:
         return MapQuestion("near", "", text)
     words = text.split()
     low = [word.lower() for word in words]
+    route = _route_question(words, low)
+    if route:
+        return route
     if "distance" in low[:4] or low[:2] == ["how", "far"]:
         return _far_question(words, low)
     lead = next((lead for lead in _LEADS if tuple(low[: len(lead)]) == lead), ())
@@ -143,6 +175,39 @@ def parse_map_question(query: str) -> Optional[MapQuestion]:
                 return _question("in", words[start:at], words[at + 1 :])
     if lead[:1] in (("where",), ("where's",)):
         return _question("where", [], words[len(lead) :])
+    return None
+
+
+def _route_question(words: List[str], low: List[str]) -> Optional[MapQuestion]:
+    """ "directions from A to B", "how do I get to B from A", "walk from A to B"."""
+    tail = next((t for t in _ROUTE_TAILS if tuple(low[-len(t) :]) == t), ())
+    end = len(low) - len(tail)
+    mode, asked = _ROUTE_TAILS.get(tail, ""), False
+    for at in range(end):
+        word = low[at]
+        # "How to get to B by bike" says "to" before what it asks for.
+        if word in ("between", "from") and (asked or tail) or word == "to" and asked:
+            return _route_ends(word, words[at + 1 : end], mode or "car")
+        if word in _ROUTE_HEADS:
+            mode, asked = mode or _ROUTE_HEADS[word], True
+        elif word not in _ROUTE_WORDS:
+            # "Directions Valletta to Mdina" leaves the "from" out.
+            if at and low[at - 1] in ("directions", "route") and "to" in low[at:end]:
+                return _route_ends("from", words[at:end], mode or "car")
+            return None
+    return None
+
+
+def _route_ends(first: str, words: List[str], mode: str) -> Optional[MapQuestion]:
+    """The two places after "from", "to" or "between"."""
+    low = [word.lower() for word in words]
+    split = {"between": "and", "from": "to", "to": "from"}[first]
+    if split in low[1:-1]:
+        at = low.index(split, 1)
+        ends = " ".join(words[:at]), " ".join(words[at + 1 :])
+        return MapQuestion("route", *(ends[::-1] if first == "to" else ends), mode)
+    if first == "to" and words:
+        return MapQuestion("route", "", " ".join(words), mode)
     return None
 
 
@@ -930,7 +995,7 @@ def _render_page(
     return "\n".join(lines)
 
 
-def render_far(start: NamedPlace, end: NamedPlace) -> str:
+def render_far(question: MapQuestion, start: NamedPlace, end: NamedPlace) -> str:
     """How far apart two places are, and which way."""
 
     def described(place: NamedPlace) -> str:
@@ -940,5 +1005,6 @@ def render_far(start: NamedPlace, end: NamedPlace) -> str:
     return (
         f"{described(end)} is {_distance(metres_between(start, end))} "
         f"{_direction(start.point, end.point)} of {described(start)}, in a straight "
-        "line. The journey by road is longer."
+        "line. The journey by road is longer: ask for `directions from "
+        f"{question.what} to {question.place}`."
     )

@@ -16,6 +16,7 @@ from typing import Any, List
 import pytest
 from libzim.reader import Archive
 
+from openzim_mcp.bundle import holding_stat_token
 from openzim_mcp.mapindex import registry
 from openzim_mcp.mapindex.builder import build_map_index
 from openzim_mcp.mapindex.reader import MapIndex
@@ -184,3 +185,14 @@ def test_only_the_last_few_maps_are_kept(
     assert len(builds) == len(maps)
     indexes.get(Archive(maps[0]), maps[0])
     assert len(builds) == len(maps) + 1
+
+
+def test_an_index_is_filed_under_the_revision_that_was_read(tmp_path: Path) -> None:
+    # The file is replaced after it was opened and before its index is made.
+    zim = _write_map(tmp_path / "map.zim")
+    archive = Archive(zim)
+    with holding_stat_token(zim, "old"):
+        old = MapIndexes()
+        old.get(archive, zim)
+        assert old.get(archive, zim, start=False).status == "ready"
+    assert old.get(archive, zim, start=False).status == "none"

@@ -14,7 +14,7 @@ from concurrent.futures import Future, wait
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, Optional, Tuple
 
-from openzim_mcp.bundle import archive_stat_token
+from openzim_mcp.bundle import open_archive_token
 from openzim_mcp.timeout_utils import _DaemonExecutor
 
 from .reader import MapIndex
@@ -56,7 +56,7 @@ class MapIndexes:
         if built is not None:
             return IndexState(built, "ready")
         # Names this very file, so an archive replaced on disk is indexed anew.
-        key = (str(path), archive_stat_token(path))
+        key = (str(path), open_archive_token(path))
         with self._lock:
             build = self._builds.get(key)
             if build is None:

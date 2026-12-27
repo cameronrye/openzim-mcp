@@ -55,6 +55,7 @@ from openzim_mcp.exceptions import (
     OpenZimMcpArchiveError,
     OpenZimMcpEntryNotFoundError,
 )
+from openzim_mcp.map_routes import FoundRoutes
 from openzim_mcp.mapindex.registry import MapIndexes
 from openzim_mcp.meta import attach_meta
 from openzim_mcp.onboarding import acquisition_hint_markdown
@@ -746,6 +747,7 @@ class ZimOperations(
         self.cache = cache
         self.content_processor = content_processor
         self._map_indexes = MapIndexes()
+        self._found_routes = FoundRoutes()
         # A persisted snapshot was rendered under SOME content settings; the
         # cache only sees its own config, so it learns these from here and
         # drops a snapshot rendered under others before anything reads it.

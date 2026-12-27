@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Callable, List, NamedTuple, Optional, Tuple
 from libzim.reader import Archive  # type: ignore[import-untyped]
 
 import openzim_mcp.zim_operations as _zim_ops_mod
+from openzim_mcp.bundle import open_archive_token
 from openzim_mcp.map_entries import (
     _Tile,
     _tiles_above,
@@ -39,6 +40,7 @@ from openzim_mcp.map_questions import (
     render_far,
     render_nearby,
 )
+from openzim_mcp.map_routes import FoundRoutes, render_route
 from openzim_mcp.mapindex.reader import IndexedFeature, MapIndex
 from openzim_mcp.mapindex.registry import IndexState, MapIndexes
 
@@ -59,8 +61,9 @@ _MAX_PLACES = 10
 # for a town at the end of.
 _IN_TOWN_M = 15_000
 _MAX_PLACE_WORDS = 8
-_DEFAULT_NEARBY = 20
-_MAX_NEARBY = 100
+# Places in a list, or steps on the way.
+_DEFAULT_ROWS = {"in": 20, "near": 20, "route": 50}
+_MAX_ROWS = 100
 
 
 class _Bounds(NamedTuple):
@@ -349,6 +352,7 @@ class _MapMixin:
 
     if TYPE_CHECKING:
 
+        _found_routes: FoundRoutes
         _map_indexes: MapIndexes
 
         def _validate_zim_path(self, zim_file_path: str) -> Path:
@@ -386,14 +390,20 @@ class _MapMixin:
                 if archive.has_fulltext_index:
                     return None
                 question = MapQuestion("where", "", topic)
+            if question.ask == "route" and not question.what:
+                return (
+                    "Say where the way starts too, by name or coordinates: "
+                    f"`directions from <place> to {question.place}`."
+                )
             lookup = _Lookup(self._map_indexes, archive, path)
             places = _find_places(archive, bounds, question.place, lookup)
             starts = places
-            if question.ask == "far":
+            if question.ask in ("far", "route"):
                 starts = _find_places(archive, bounds, question.what, lookup)
             if not (places and starts):
                 # Articles may still answer it when the archive has any indexed.
-                if question.ask not in ("near", "far") or archive.has_fulltext_index:
+                asks_map = question.ask in ("near", "far", "route")
+                if not asks_map or archive.has_fulltext_index:
                     return None
                 missing = question.what if places else question.place
                 return (
@@ -402,16 +412,38 @@ class _MapMixin:
                     f"`{_example_question(question, bounds)}`.{lookup.note}"
                 )
             if question.ask == "far":
-                return render_far(starts[0], places[0])
+                return render_far(question, starts[0], places[0])
             if question.ask == "where":
                 return _render_where(archive, places)
+            limit = max(1, min(limit or _DEFAULT_ROWS[question.ask], _MAX_ROWS))
+            offset = max(0, offset)
+            if question.ask == "route":
+                note = _namesakes(starts) + _namesakes(places)
+                if max_chars is not None:
+                    max_chars -= len(note)
+                source = f"{path}:{open_archive_token(path)}"
+                read = _reader(archive)
+                return (
+                    render_route(
+                        question,
+                        starts[0],
+                        places[0],
+                        lambda a, b, mode: self._found_routes.find(
+                            source, a, b, mode, read
+                        ),
+                        limit=limit,
+                        offset=offset,
+                        max_chars=max_chars,
+                    )
+                    + note
+                )
             return _render_near(
                 archive,
                 question,
                 places,
                 lookup,
-                limit=max(1, min(limit or _DEFAULT_NEARBY, _MAX_NEARBY)),
-                offset=max(0, offset),
+                limit=limit,
+                offset=offset,
                 max_chars=max_chars,
             )
 
@@ -440,6 +472,17 @@ def _render_where(archive: Archive, places: List[NamedPlace]) -> str:
     return "\n".join(lines)
 
 
+def _namesakes(places: List[NamedPlace]) -> str:
+    """What to add when the first of ``places`` may not be the one meant."""
+    if len(places) < 2:
+        return ""
+    listed = "; ".join(f"{p.described} {p.lat:.5f}, {p.lon:.5f}" for p in places[1:])
+    return (
+        f"\n\nOther places with that name: {listed}. "
+        "Ask again with the coordinates of the one you meant."
+    )
+
+
 def _render_near(
     archive: Archive,
     question: MapQuestion,
@@ -450,14 +493,7 @@ def _render_near(
     offset: int,
     max_chars: Optional[int],
 ) -> str:
-    place, *others = places
-    note = ""
-    if others:
-        listed = "; ".join(f"{p.described} {p.lat:.5f}, {p.lon:.5f}" for p in others)
-        note = (
-            f"\n\nOther places with that name: {listed}. "
-            "Ask again with the coordinates of the one you meant."
-        )
+    place, note = places[0], _namesakes(places)
 
     def look_further(
         at: Tuple[float, float], wanted: _Wanted, most: int
