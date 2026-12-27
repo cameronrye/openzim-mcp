@@ -14,6 +14,7 @@ from pydantic import ValidationError as PydanticValidationError
 from . import __version__, onboarding
 from .config import OpenZimMcpConfig
 from .constants import TOOL_MODE_SIMPLE, VALID_TOOL_MODES
+from .defaults import SSE_TRANSPORT_REMOVED
 from .exceptions import OpenZimMcpConfigurationError
 from .server import OpenZimMcpServer
 
@@ -100,6 +101,13 @@ def _flush_and_exit(server: OpenZimMcpServer, code: int) -> None:
     os._exit(code)
 
 
+def _transport(value: str) -> str:
+    """Name the replacement for a removed ``--transport`` value."""
+    if value == "sse":
+        raise argparse.ArgumentTypeError(SSE_TRANSPORT_REMOVED)
+    return value
+
+
 def _build_arg_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser used by ``main``."""
     parser = argparse.ArgumentParser(
@@ -140,25 +148,24 @@ Environment Variables:
     )
     parser.add_argument(
         "--transport",
-        choices=["stdio", "http", "sse"],
+        type=_transport,
+        choices=["stdio", "http"],
         default=None,
         help=(
-            "Transport: 'stdio' (default, for local MCP clients), 'http' "
-            "(streamable HTTP), or 'sse' (DEPRECATED, removed in 4.0.0 — "
-            "legacy SSE, no auth middleware, localhost only). "
-            "Env: OPENZIM_MCP_TRANSPORT"
+            "Transport: 'stdio' (default, for local MCP clients) or 'http' "
+            "(streamable HTTP). Env: OPENZIM_MCP_TRANSPORT"
         ),
     )
     parser.add_argument(
         "--host",
         default=None,
-        help=("HTTP/SSE bind host (default 127.0.0.1). Env: OPENZIM_MCP_HOST"),
+        help="HTTP bind host (default 127.0.0.1). Env: OPENZIM_MCP_HOST",
     )
     parser.add_argument(
         "--port",
         type=int,
         default=None,
-        help=("HTTP/SSE bind port (default 8000). Env: OPENZIM_MCP_PORT"),
+        help="HTTP bind port (default 8000). Env: OPENZIM_MCP_PORT",
     )
     return parser
 

@@ -364,9 +364,9 @@ export OPENZIM_MCP_AUTH_TOKEN="$(openssl rand -hex 32)"
 openzim-mcp --transport http --host 127.0.0.1 ...
 ```
 
-### `OpenZimMcpConfigurationError: SSE transport bound to <host> is not allowed`
+### `the 'sse' transport was removed in 4.0.0`
 
-The SSE transport has no auth middleware in this server, so it must bind 127.0.0.1. For exposed deployments use `--transport http` (streamable HTTP) with `OPENZIM_MCP_AUTH_TOKEN` set.
+Start the server with `--transport http` (or `OPENZIM_MCP_TRANSPORT=http`) and switch the client to streamable HTTP at `/mcp`. See [Upgrading](/openzim-mcp/docs/upgrading/#v3--v4).
 
 ### 401 unauthorized on `/mcp`
 
@@ -412,7 +412,7 @@ A literal slash will fail to route. Other RFC 3986 reserved characters in the pa
 ### Subscriptions never fire
 
 - Check `OPENZIM_MCP_SUBSCRIPTIONS_ENABLED` — set to `false` disables the watcher and withholds the capability: `subscriptions/listen` fails with method-not-found, so an *acknowledged* listen actually proves the subscription gate is open.
-- Notifications are published only under the HTTP transport (`--transport http`) in **advanced** mode, the only mode that registers the `zim://` resources they are about. On stdio, SSE, or a simple-mode server the capability is not advertised and a listen request fails with method-not-found.
+- Notifications are published only under the HTTP transport (`--transport http`) in **advanced** mode, the only mode that registers the `zim://` resources they are about. On stdio or a simple-mode server the capability is not advertised and a listen request fails with method-not-found.
 - Check what your client asked for. A `.zim` appearing or disappearing publishes `notifications/resources/list_changed` (opt in with `resourcesListChanged: true`); only an in-place replacement publishes `notifications/resources/updated`, and only for that archive's own `zim://{name}` URI. Listing `zim://files` under `resourceSubscriptions` never fires.
 - Tune `OPENZIM_MCP_WATCH_INTERVAL_SECONDS` (default 5, range 1-60). Slower poll = longer detection latency.
 - Detection compares mtime **and** size — same-size archive replacement is caught via the mtime change, same-mtime rewrites via the size change.

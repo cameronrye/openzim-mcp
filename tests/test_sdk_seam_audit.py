@@ -13,8 +13,7 @@ The behaviours below all changed between 2.0.0 and 2.1.0 in ways that touch
 code or comments in this repo:
 
 * upstream #3336 moved ``DEFAULT_MAX_REQUEST_BODY_SIZE`` (and
-  ``RequestBodyLimitMiddleware``) into ``mcp.server.transport_security`` and
-  put a method guard and a body cap on the SSE message endpoint;
+  ``RequestBodyLimitMiddleware``) into ``mcp.server.transport_security``;
 * upstream #3314 stopped a *crashing* tool body's exception text from
   reaching the client — while deliberately leaving argument-validation
   failures leaking pydantic's report, which is why ``zim_browse``'s
@@ -62,8 +61,6 @@ Between 2.3.0 and 2.4.1:
   port, and case no longer matters;
 * the stateless path refuses every method but POST and stopped logging
   ``Terminating session: None``, which retired a gate branch and a log filter;
-* the SSE message endpoint refuses an unusable request id instead of accepting
-  and dropping it (``TestSseTransportSeam``);
 * a string sent for an optional text argument is no longer decoded as JSON, so
   an entry really called ``null`` can be fetched. Everywhere else ``"null"``
   still means "not given": ``tools._common.OptionalText`` sees to it now, and
@@ -439,155 +436,6 @@ class TestResourceReadSeam:
         assert items, "expected the entry read to return content"
         for item in items:
             assert isinstance(item.content, (str, bytes))
-
-
-class TestSseTransportSeam:
-    """#3336's method guard on the SSE message endpoint.
-
-    ``--transport sse`` is deprecated but still shipped, and the server
-    reaches it through ``self.mcp.run(transport="sse", ...)`` — which is why
-    an earlier audit that grepped for ``sse_app`` concluded #3336 was a no-op
-    here. ``tests/live/test_live_sse.py`` covers this against a real spawned
-    process, but the live marker is deselected by ``addopts`` and no workflow
-    passes ``-m live``, so nothing in CI was watching a transport whose patch
-    releases Dependabot may now propose. This builds the app through the same
-    ``sse_app`` call ``run_sse_async`` makes, with the arguments ``server.py``
-    hands ``mcp.run``, and drives it in-process — so it runs on every PR.
-    """
-
-    @staticmethod
-    def _sse_app(tmp_path: Path) -> Any:
-        server = _server(tmp_path)
-        return server.mcp.sse_app(
-            host=server.config.host,
-            transport_security=server._transport_security,
-        )
-
-    @pytest.mark.asyncio
-    async def test_message_endpoint_answers_405_not_a_content_type_error(
-        self, tmp_path: Path
-    ) -> None:
-        """``GET /messages/`` must blame the verb, not the headers.
-
-        Before #3336 a ``GET`` fell straight through into the POST handler and
-        came back ``400 Invalid Content-Type header`` — a status that sends
-        the caller to fix a header when the real problem is the method. The
-        guard is the first statement in ``handle_post_message``, ahead of
-        transport-security validation, so this reaches it without a Host
-        allow-list entry.
-        """
-        transport = httpx.ASGITransport(app=self._sse_app(tmp_path))
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://127.0.0.1"
-        ) as client:
-            response = await client.get("/messages/")
-
-        assert response.status_code == 405, response.text
-        assert "POST" in response.headers.get("allow", "")
-
-    @pytest.mark.asyncio
-    async def test_message_endpoint_caps_the_request_body(self, tmp_path: Path) -> None:
-        """#3336 moved ``RequestBodyLimitMiddleware`` with the constant.
-
-        ``SseServerTransport.__init__`` wraps its post handler in that
-        middleware, so the SSE endpoint refuses an over-cap body before any
-        of its own code runs. The first version of this asserted
-        ``callable(RequestBodyLimitMiddleware)`` after importing it — true of
-        any class, so the import was the whole test and the docstring's "the
-        SSE app uses it" went unchecked. This drives the app instead: nothing
-        in this repo imports the middleware, so its module home is not a seam
-        we depend on; the cap being enforced on that route is.
-
-        The under-cap control is what makes the 413 mean something: it comes
-        back 421 from transport-security's Host check, which sits *behind*
-        the body limit — so the 413 is the cap answering, not a blanket
-        rejection of everything posted here.
-        """
-        from mcp.server.transport_security import DEFAULT_MAX_REQUEST_BODY_SIZE
-
-        transport = httpx.ASGITransport(app=self._sse_app(tmp_path))
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://127.0.0.1"
-        ) as client:
-            oversized = await client.post(
-                "/messages/",
-                content=b"x" * (DEFAULT_MAX_REQUEST_BODY_SIZE + 1),
-                headers={"content-type": "application/json"},
-            )
-            small = await client.post(
-                "/messages/",
-                content=b"{}",
-                headers={"content-type": "application/json"},
-            )
-
-        assert oversized.status_code == 413, oversized.text
-        assert small.status_code != 413, small.text
-
-    @pytest.mark.asyncio
-    async def test_an_unusable_request_id_is_refused_not_dropped(
-        self, tmp_path: Path
-    ) -> None:
-        """What ``server.py``'s deprecation notice and the docs say SSE does.
-
-        Until mcp 2.4 these ids were taken with ``202`` and dropped. The
-        usable id is the control that the session is open and the 400 is about
-        the frame.
-        """
-        import anyio
-
-        app = self._sse_app(tmp_path)
-        endpoint = ""
-        opened = anyio.Event()
-
-        async def receive() -> dict[str, Any]:
-            await anyio.sleep_forever()
-            raise AssertionError("unreachable")  # pragma: no cover
-
-        async def send(message: Any) -> None:
-            nonlocal endpoint
-            for line in message.get("body", b"").decode().splitlines():
-                if line.startswith("data:") and not endpoint:
-                    endpoint = line[len("data:") :].strip()
-                    opened.set()
-
-        stream = {
-            "type": "http",
-            "asgi": {"version": "3.0"},
-            "http_version": "1.1",
-            "method": "GET",
-            "scheme": "http",
-            "path": "/sse",
-            "raw_path": b"/sse",
-            "root_path": "",
-            "query_string": b"",
-            "headers": [(b"host", b"127.0.0.1:8000")],
-            "client": ("127.0.0.1", 45678),
-            "server": ("127.0.0.1", 8000),
-        }
-        answers: dict[str, tuple[int, str]] = {}
-        async with anyio.create_task_group() as tg:
-            tg.start_soon(app, stream, receive, send)
-            with anyio.fail_after(10):
-                await opened.wait()
-                async with httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=app),
-                    base_url="http://127.0.0.1:8000",
-                ) as client:
-                    for request_id in ("null", "3.0", "3"):
-                        response = await client.post(
-                            endpoint,
-                            content='{"jsonrpc":"2.0","id":%s,"method":"ping"}'
-                            % request_id,
-                            headers={"content-type": "application/json"},
-                        )
-                        answers[request_id] = (response.status_code, response.text)
-            tg.cancel_scope.cancel()
-
-        assert answers == {
-            "null": (400, "Could not parse message"),
-            "3.0": (400, "Could not parse message"),
-            "3": (202, "Accepted"),
-        }
 
 
 class TestErrorBodyRendering:

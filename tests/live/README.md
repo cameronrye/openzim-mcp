@@ -45,7 +45,6 @@ auto-skip otherwise, so you don't need to remember to filter.
 | File | v1.0 features |
 |------|---------------|
 | `test_live_http.py` | HTTP transport (auth, CORS allow-list, `/healthz`, `/readyz`, `OPTIONS /mcp` requires auth, safe-default refusal of public-host bind without token, two-instance coexistence) |
-| `test_live_sse.py` | Legacy SSE transport (`--transport sse`), safe-default refusal |
 | `test_live_prompts.py` | MCP prompts (`/research`, `/summarize`, `/explore`) including v1.0 sanitization (control-char strip, length cap, ask-for-input fallback) |
 | `test_live_subscriptions.py` | `MtimeWatcher` + `notifications/resources/updated` over streamable-HTTP |
 | `test_live_cache_persistence.py` | Cache `persistence_path` survives a graceful shutdown / restart |

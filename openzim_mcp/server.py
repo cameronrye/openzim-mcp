@@ -529,7 +529,7 @@ class OpenZimMcpServer:
 
     def run(
         self,
-        transport: Optional[Literal["stdio", "sse", "streamable-http"]] = None,
+        transport: Optional[Literal["stdio", "streamable-http"]] = None,
     ) -> None:
         """
         Run the OpenZIM MCP server.
@@ -554,7 +554,7 @@ class OpenZimMcpServer:
             >>> server.run()  # uses config.transport
         """
         # 'http' is our short name for the SDK's 'streamable-http' wire value.
-        config_transport: Literal["stdio", "sse", "streamable-http"] = (
+        config_transport: Literal["stdio", "streamable-http"] = (
             "streamable-http"
             if self.config.transport == "http"
             else self.config.transport
@@ -579,20 +579,6 @@ class OpenZimMcpServer:
                 f"Must be one of: {', '.join(sorted(VALID_TRANSPORT_TYPES))}"
             )
 
-        # A logger.warning for the same reasons as the sse notice below, but
-        # transport-independent, so it sits before the transport branch.
-        # ``model_fields_set`` tells an operator's value from the default.
-        if "final_top_k" in self.config.ml.reranker.model_fields_set:
-            logger.warning(
-                "DEPRECATED: ml.reranker.final_top_k "
-                "(OPENZIM_MCP_ML__RERANKER__FINAL_TOP_K) no longer has any "
-                "effect and will be removed in the next major release "
-                "(4.0.0). The reranker only reorders results now: `search "
-                "all files for` returns up to `limit` hits from every "
-                "archive (default 5), so pass a smaller `limit` for a "
-                "shorter answer, and unset this variable."
-            )
-
         logger.info(f"Starting OpenZIM MCP server with transport: {transport}")
         try:
             if transport == "streamable-http":
@@ -600,46 +586,7 @@ class OpenZimMcpServer:
 
                 http_app.serve_streamable_http(self)
             else:
-                run_kwargs: dict[str, Any] = {}
-                if transport == "sse":
-                    from . import http_app
-
-                    # This is the one site that runs exactly once per SSE
-                    # start and never on stdio/http, so the deprecation
-                    # notice lives here rather than in main.py's argparse:
-                    # operators who select SSE through
-                    # OPENZIM_MCP_TRANSPORT, an MCP client config, or a
-                    # library call never see argparse help at all. It is a
-                    # logger.warning and not a DeprecationWarning because
-                    # Python's default filters hide DeprecationWarning
-                    # outside __main__ — the notice would be swallowed for
-                    # exactly the operators it is aimed at — and because the
-                    # other operator-facing startup notice (the INSECURE
-                    # banner in check_safe_startup) already uses the logger.
-                    logger.warning(
-                        "DEPRECATED: the 'sse' transport is deprecated and "
-                        "will be removed in the next major release (4.0.0). "
-                        "Switch to --transport http (streamable HTTP): it is "
-                        "the transport the current MCP revision specifies, "
-                        "and the only network transport here that can "
-                        "enforce an auth token. It also answers a malformed "
-                        "JSON-RPC frame with an error saying what is wrong; "
-                        "SSE refuses one with a bare 400 'Could not parse "
-                        "message'."
-                    )
-                    http_app.check_safe_startup(self.config)
-                    # The v2 SDK has no settings object: the SSE path takes
-                    # host/port (and transport security) as run() kwargs, which
-                    # it forwards to run_sse_async. HTTP+SSE is deprecated by
-                    # the 2026-07-28 revision but still served by the SDK, so
-                    # it keeps working here rather than being dropped as a
-                    # side effect of the SDK upgrade.
-                    run_kwargs = {
-                        "host": self.config.host,
-                        "port": self.config.port,
-                        "transport_security": self._transport_security,
-                    }
-                self.mcp.run(transport=transport, **run_kwargs)
+                self.mcp.run(transport=transport)
         except KeyboardInterrupt:
             logger.info("Server shutdown requested")
         except Exception as e:

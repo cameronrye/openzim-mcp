@@ -176,9 +176,8 @@ class TestTransportTypes:
     def test_valid_transport_types(self):
         """Test valid transport types set."""
         assert "stdio" in VALID_TRANSPORT_TYPES
-        assert "sse" in VALID_TRANSPORT_TYPES
         assert "streamable-http" in VALID_TRANSPORT_TYPES
-        assert len(VALID_TRANSPORT_TYPES) == 3
+        assert len(VALID_TRANSPORT_TYPES) == 2
 
 
 class TestUnwantedHtmlSelectors:
