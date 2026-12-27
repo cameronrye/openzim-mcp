@@ -187,6 +187,31 @@ def test_only_the_last_few_maps_are_kept(
     assert len(builds) == len(maps) + 1
 
 
+def test_an_index_still_being_made_is_not_dropped(
+    indexes: MapIndexes, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(registry, "MAX_KEPT", 1)
+    monkeypatch.setattr(registry, "MAX_WAIT_S", 0)
+    go_on = threading.Event()
+    started: List[Any] = []
+    real = MapIndex.in_memory
+
+    def slow(archive: Any) -> MapIndex:
+        started.append(archive)
+        assert go_on.wait(30)
+        return real(archive)
+
+    monkeypatch.setattr(MapIndex, "in_memory", staticmethod(slow))
+    first, second = (_write_map(tmp_path / f"map{n}.zim") for n in range(2))
+    for path in (first, second):
+        assert indexes.get(Archive(path), path).status == "building"
+    go_on.set()
+    monkeypatch.setattr(registry, "MAX_WAIT_S", 30)
+    assert indexes.get(Archive(second), second).status == "ready"
+    assert indexes.get(Archive(first), first).status == "ready"
+    assert len(started) == 2
+
+
 def test_an_index_is_filed_under_the_revision_that_was_read(tmp_path: Path) -> None:
     # The file is replaced after it was opened and before its index is made.
     zim = _write_map(tmp_path / "map.zim")

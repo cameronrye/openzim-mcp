@@ -217,6 +217,7 @@ class TestNearest:
 
     def test_a_brand_is_found_by_name(self, index: MapIndex) -> None:
         assert self._near(index, "cordina") == ["Caffè Cordina"]
+        assert self._near(index, "cordinas") == ["Caffè Cordina"]
 
     def test_everything_is_listed_when_no_kind_is_asked_for(
         self, index: MapIndex
@@ -228,7 +229,78 @@ class TestNearest:
     def test_the_nearest_town_places_a_street(self, index: MapIndex) -> None:
         assert index.town_near(35.8990, 14.5130) == "Valletta"
         assert index.town_near(35.9560, 14.3600) == "Mellieha / Il-Mellieħa"
+        # 40 km and 60 km south of Valletta.
+        assert index.town_near(35.538, 14.5125) == "Valletta"
+        assert index.town_near(35.358, 14.5125) == ""
         assert index.town_near(10.0, 10.0) == ""
+
+
+class TestOrder:
+    """What comes first, on a map made to tell the rules apart."""
+
+    @pytest.fixture(scope="class")
+    @staticmethod
+    def index(tmp_path_factory: pytest.TempPathFactory) -> MapIndex:
+        tiles: Dict[Any, Any] = {}
+        cafe = {"class": "cafe", "subclass": "cafe"}
+        _add(tiles, "poi", (60.0, 10.0), {"name": "Rose", **cafe})
+        _add(tiles, "poi", (60.1, 10.0), {"name": "Rose Garden", **cafe})
+        _add(tiles, "poi", (60.2, 10.0), {"name": "Ros Bar", **cafe})
+        _add(tiles, "poi", (60.3, 10.0), {"name": "Twin", "rank": 1, **cafe})
+        hamlet = {"class": "hamlet"}
+        _add(tiles, "place", (60.4, 10.0), {"name": "Twin", **hamlet})
+        _add(tiles, "place", (60.5, 10.0), {"name": "Same", "rank": 2, **hamlet})
+        _add(tiles, "place", (60.6, 10.0), {"name": "Same", "rank": 9, **hamlet})
+        # Around 60 N, 20 E, where a degree of longitude is half one of latitude.
+        bank = {"class": "bank", "subclass": "bank"}
+        _add(tiles, "poi", (60.0, 20.0 + 8 / 55.6), {"name": "8 km east", **bank})
+        _add(tiles, "poi", (60.0 + 9 / 111.2, 20.0), {"name": "9 km north", **bank})
+        post = {"class": "post", "subclass": "post_office"}
+        corner = (60.0 + 9 / 111.2, 20.0 + 9 / 55.6)
+        _add(tiles, "poi", corner, {"name": "13 km north-east", **post})
+        _add(tiles, "poi", (60.0 + 11 / 111.2, 20.0), {"name": "11 km north", **post})
+        # A nearer one across the date line, on each side of it.
+        for side in (1, -1):
+            lat = 10.0 * side
+            _add(tiles, "poi", (lat, side * -179.99), {"name": "Across", **bank})
+            _add(tiles, "poi", (lat, side * 179.95), {"name": "This side", **bank})
+        rows = [("tiles/0/0/0.pbf", "world", TILE_MIME, b""), *tile_rows(tiles)]
+        archive = write_zim(tmp_path_factory.mktemp("order") / "map.zim", rows)
+        return MapIndex.in_memory(Archive(archive))
+
+    def test_a_whole_name_before_part_of_one(self, index: MapIndex) -> None:
+        assert _labels(index.named("rose")) == ["Rose"]
+
+    def test_a_whole_word_before_the_start_of_one(self, index: MapIndex) -> None:
+        assert _labels(index.named("ros")) == ["Ros Bar"]
+
+    def test_a_place_before_a_shop_of_higher_rank(self, index: MapIndex) -> None:
+        assert [f.kind for f in index.named("twin")] == ["hamlet", "cafe"]
+
+    def test_the_larger_place_first(self, index: MapIndex) -> None:
+        assert [f.rank for f in index.named("same")] == [2, 9]
+
+    @pytest.mark.parametrize(
+        ("what", "expected"), [("banks", "8 km east"), ("post offices", "11 km north")]
+    )
+    def test_the_nearest_whichever_way_it_lies(
+        self, index: MapIndex, what: str, expected: str
+    ) -> None:
+        found = index.nearest(60.0, 20.0, _wanted(what), limit=1)
+        assert _labels(found) == [expected]
+
+    @pytest.mark.parametrize("side", [1, -1])
+    def test_the_nearest_may_be_across_the_date_line(
+        self, index: MapIndex, side: int
+    ) -> None:
+        found = index.nearest(10.0 * side, 179.99 * side, _wanted("banks"), limit=1)
+        assert _labels(found) == ["Across"]
+
+    def test_a_town_names_what_is_within_fifty_kilometres(
+        self, index: MapIndex
+    ) -> None:
+        # The hamlets do not count, and there is no town at all here.
+        assert index.town_near(60.4, 10.0) == ""
 
 
 class TestBuiltFile:
@@ -260,6 +332,15 @@ class TestBuiltFile:
         path = map_index_path_for(archive)
         with sqlite3.connect(path) as conn:
             conn.execute("UPDATE meta SET value = '0' WHERE key = 'schema_version'")
+        conn.close()
+        uuid = str(Archive(archive).uuid)
+        assert MapIndex.open_for(archive, live_archive_uuid=uuid) is None
+
+    def test_a_file_without_its_count_is_refused(self, tmp_path: Path) -> None:
+        archive = write_zim(tmp_path / "map.zim", _map_rows())
+        build_map_index(str(archive))
+        with sqlite3.connect(map_index_path_for(archive)) as conn:
+            conn.execute("DELETE FROM meta WHERE key = 'feature_count'")
         conn.close()
         uuid = str(Archive(archive).uuid)
         assert MapIndex.open_for(archive, live_archive_uuid=uuid) is None

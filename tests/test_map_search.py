@@ -12,7 +12,7 @@ from openzim_mcp.mapindex import registry
 from openzim_mcp.mapindex.builder import build_map_index
 from openzim_mcp.mapindex.registry import MapIndexes
 from openzim_mcp.zim_operations import ZimOperations
-from tests._map_archive_helpers import write_zim
+from tests._map_archive_helpers import TILE_MIME, place_page, point_tiles, write_zim
 from tests.conftest_v2_fixtures import make_zim_ops
 from tests.test_map_index_questions import _rows as map_rows
 from tests.test_mcp_session import session_for
@@ -122,6 +122,15 @@ class TestByKind:
         assert len(titles(found)) == 3
         assert "near <place>" in found["_meta"]["hint"]
 
+    def test_a_kind_the_map_does_not_have(
+        self, ops: ZimOperations, map_zim: Path
+    ) -> None:
+        found = ops.search_zim_file_data(str(map_zim), "beaches near Northam")
+        assert found["results"] == []
+        assert found["_meta"]["hint"] == (
+            "Nothing found for `beaches` near Northam, or anywhere else on this map."
+        )
+
     def test_an_unknown_place_is_named(self, ops: ZimOperations, map_zim: Path) -> None:
         found = ops.search_zim_file_data(str(map_zim), "hospitals near Zzyzx")
         assert found["results"] == []
@@ -154,6 +163,110 @@ def test_past_the_end_is_an_empty_last_page(ops: ZimOperations, map_zim: Path) -
     assert (page["results"], page["done"], page["total"]) == ([], True, 30)
 
 
+class TestPagesAndPlacesTogether:
+    """A map with three town pages, and shops that share a town's name."""
+
+    @pytest.fixture(scope="class")
+    @staticmethod
+    def ash_zim(tmp_path_factory: pytest.TempPathFactory) -> Path:
+        towns = {"Ashton": 46.5, "Ashton Green": 46.4, "Ashton Vale": 46.3}
+        towns.update({"Birch End": 46.2, "Birch Hill": 46.1, "Birch Lane": 46.0})
+        layers = {
+            "place": [
+                (lat, 15.0, {"name": name, "class": "town"})
+                for name, lat in towns.items()
+            ],
+            "poi": [
+                *(
+                    (46.5 + n / 1_000, 15.0, {"name": "Ashton", "class": kind})
+                    for n, kind in enumerate(("bank", "cafe", "pub"), start=1)
+                ),
+                (46.505, 15.0, {"name": "Ashtan", "class": "bar"}),
+                (46.506, 15.0, {"class": "toilets"}),
+            ],
+        }
+        rows: List[Any] = [
+            (f"search/{name}", name, "text/html", place_page(name, lat, 15.0))
+            for name, lat in towns.items()
+        ]
+        rows += [*point_tiles(layers, 14), ("tiles/0/0/0.pbf", "0", TILE_MIME, b"")]
+        return write_zim(tmp_path_factory.mktemp("ash") / "maps_en_ash.zim", rows)
+
+    def test_a_page_of_results_runs_from_one_into_the_other(
+        self, ash_zim: Path
+    ) -> None:
+        ops = make_zim_ops(str(ash_zim.parent))
+        whole = ops.search_zim_file_data(str(ash_zim), "Ashton", limit=20)
+        paths = [row["path"] for row in whole["results"]]
+        assert paths[0] == "search/Ashton"
+        pages = [path for path in paths if path.startswith("search/")]
+        assert paths[: len(pages)] == pages
+        assert len(paths) == len(pages) + 3
+        for limit in (1, 2, 4):
+            seen: List[str] = []
+            while True:
+                page = ops.search_zim_file_data(
+                    str(ash_zim), "Ashton", limit=limit, offset=len(seen)
+                )
+                assert len(page["results"]) <= limit
+                seen += [row["snippet"] for row in page["results"]]
+                if page["done"]:
+                    break
+                assert page["page_info"]["next_offset"] == len(seen)
+            assert seen == [row["snippet"] for row in whole["results"]]
+
+    @pytest.mark.parametrize("indexed", [True, False])
+    @pytest.mark.parametrize("name", ["Ashto", "Birch"])
+    def test_town_pages_are_paged_too(
+        self,
+        ash_zim: Path,
+        name: str,
+        indexed: bool,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        if not indexed:
+            monkeypatch.setattr(registry, "AUTO_INDEX_MAX_BYTES", 0)
+        ops = make_zim_ops(str(ash_zim.parent))
+        seen: List[str] = []
+        for offset in range(9):
+            page = ops.search_zim_file_data(str(ash_zim), name, limit=1, offset=offset)
+            seen += titles(page)
+            if page["done"]:
+                break
+        assert len({title for title in seen if title.startswith(name)}) == 3
+
+    def test_a_near_miss_for_a_town_gives_way_to_a_real_match(
+        self, ash_zim: Path
+    ) -> None:
+        ops = make_zim_ops(str(ash_zim.parent))
+        assert titles(ops.search_zim_file_data(str(ash_zim), "Ashtan")) == ["Ashtan"]
+
+    def test_what_is_near_a_town_is_not_the_town(self, ash_zim: Path) -> None:
+        ops = make_zim_ops(str(ash_zim.parent))
+        found = ops.search_zim_file_data(str(ash_zim), "what is near Ashton", limit=20)
+        towns = {row["title"] for row in found["results"] if "town, " in row["snippet"]}
+        assert towns == {f"Ashton {n}" for n in ("Green", "Vale")} | {
+            f"Birch {n}" for n in ("End", "Hill", "Lane")
+        }
+        about = [row["snippet"].split(",")[0] for row in found["results"]]
+        assert {"bank", "cafe", "pub", "bar"} <= set(about)
+
+    def test_a_thing_without_a_name_says_what_it_is(self, ash_zim: Path) -> None:
+        ops = make_zim_ops(str(ash_zim.parent))
+        found = ops.search_zim_file_data(str(ash_zim), "toilets near Ashton")
+        assert titles(found) == ["Unnamed toilets"]
+
+
+def test_streets_are_listed_only_when_asked_for(
+    ops: ZimOperations, map_zim: Path
+) -> None:
+    found = ops.search_zim_file_data(str(map_zim), "what is near Northam", limit=50)
+    assert "Cafe Uno" in titles(found)
+    assert "High Street" not in titles(found)
+    asked = ops.search_zim_file_data(str(map_zim), "streets near Northam", limit=50)
+    assert "High Street" in titles(asked)
+
+
 class TestAMapWithoutAnIndex:
     @pytest.fixture(autouse=True)
     def _large(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -162,8 +275,9 @@ class TestAMapWithoutAnIndex:
     def test_titles_are_searched_and_it_says_so(
         self, ops: ZimOperations, map_zim: Path
     ) -> None:
-        found = ops.search_zim_file_data(str(map_zim), "Northam")
-        assert [row["path"] for row in found["results"]] == ["search/Northam"]
+        for query in ("Northam", "where is Northam?"):
+            found = ops.search_zim_file_data(str(map_zim), query)
+            assert [row["path"] for row in found["results"]] == ["search/Northam"]
         assert found["_meta"]["reason"] == "no_xapian_index"
         assert "build map-index maps_en_two.zim" in found["_meta"]["hint"]
         assert str(map_zim.parent) not in found["_meta"]["hint"]
@@ -183,6 +297,10 @@ class TestAMapWithoutAnIndex:
     ) -> None:
         found = ops.search_zim_file_data(str(map_zim), "cafes near Northam")
         assert titles(found) == ["Cafe Uno"]
+        nothing = ops.search_zim_file_data(str(map_zim), "beaches near Northam")
+        assert nothing["_meta"]["hint"].startswith(
+            "Nothing found for `beaches` near Northam."
+        )
         # There may be more further out.
         assert found["page_info"]["total_is_lower_bound"] is True
         assert "build map-index" in found["_meta"]["hint"]
@@ -210,6 +328,16 @@ class TestWithFullText:
         ops = make_zim_ops(str(indexed_zim.parent))
         found = ops.search_zim_file_data(str(indexed_zim), "hospitals near Northam")
         assert titles(found)[0] == "Middle Hospital"
+
+    def test_directions_to_a_place_it_does_not_know_say_so(
+        self, indexed_zim: Path
+    ) -> None:
+        # No article can give directions, so there is nothing to leave to them.
+        ops = make_zim_ops(str(indexed_zim.parent))
+        for query in ("directions from Northam to Zzyzx", "walk from Zzyzx to Northam"):
+            answer = ops.answer_map_question(str(indexed_zim), query)
+            assert answer is not None
+            assert 'No place called "Zzyzx" on this map' in answer
 
     def test_a_place_it_does_not_know_is_left_to_the_articles(
         self, indexed_zim: Path

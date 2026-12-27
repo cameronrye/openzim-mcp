@@ -428,11 +428,17 @@ def _matches_near(
         ]
         everywhere = found.radius_m is None or question.ask == "in"
         complete = found.complete and everywhere
+    nothing = ""
+    if not near and question.what:
+        nothing = f"Nothing found for `{question.what}` near {place.label or 'there'}"
+        if complete:
+            nothing += ", or anywhere else on this map"
+        nothing += "."
     return MapMatches(
         near,
         complete,
         lookup.if_ready() is not None,
-        f"{_namesakes(places)}{lookup.note}".strip(),
+        f"{nothing}{_namesakes(places)}{lookup.note}".strip(),
         place,
     )
 
@@ -529,9 +535,12 @@ class _MapMixin:
             if question.ask in ("far", "route"):
                 starts = _find_places(archive, bounds, question.what, lookup)
             if not (places and starts):
-                # Articles may still answer it when the archive has any indexed.
-                asks_map = question.ask in ("near", "far", "route")
-                if not asks_map or archive.has_fulltext_index:
+                # An article may still answer it, when there are any to search.
+                # None gives directions.
+                asks_map = question.ask in ("near", "far")
+                if question.ask != "route" and (
+                    not asks_map or archive.has_fulltext_index
+                ):
                     return None
                 missing = question.what if places else question.place
                 return (

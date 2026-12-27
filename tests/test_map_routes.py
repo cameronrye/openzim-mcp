@@ -15,8 +15,18 @@ import pytest
 
 from openzim_mcp import map_routes
 from openzim_mcp.map_questions import MapQuestion, parse_map_question
-from openzim_mcp.map_routes import Route, find_route
-from tests._map_archive_helpers import add_line, place_page, tile_rows, write_zim
+from openzim_mcp.map_routes import FoundRoutes, Route, find_route
+from tests._map_archive_helpers import (
+    EXTENT,
+    LINE,
+    _field,
+    _uint,
+    add_line,
+    place_page,
+    tile_of,
+    tile_rows,
+    write_zim,
+)
 from tests.conftest_v2_fixtures import make_zim_ops
 
 Point = Tuple[float, float]
@@ -168,6 +178,22 @@ class TestWhereRoadsMeet:
         town.road([(515, 0), (900, 0)], "Other")
         assert town.route((0, 0), (900, 0)) is None
 
+    def test_a_dead_end_near_a_sloping_road_does_not_meet_it(self) -> None:
+        # Inside the box around the road, and 280 m from the road itself.
+        town = Town().road([(-300, -300), (300, 300)], "Slope")
+        town.road([(200, -200), (200, -400)], "Stub")
+        assert town.route((-300, -300), (200, -400)) is None
+
+    def test_a_road_that_stops_short_of_another_does_not_cross_it(self) -> None:
+        # Drawn on, it would. It ends 15 m before.
+        town = Town().road([(0, 0), (400, 400)], "Slope")
+        town.road([(100, 300), (215, 236)], "Short")
+        assert roads(town.find((0, 0), (100, 300))) == ["Slope"]
+
+    def test_a_line_past_the_corner_of_a_tile_is_not_on_it(self) -> None:
+        assert map_routes._clip((-10, 5), (5, -10), 100) is None
+        assert map_routes._clip((-10, 15), (15, -10), 100) == ((0, 5), (5, 0))
+
     def test_a_detailed_tile_meets_a_coarse_one(self) -> None:
         # Exact tiles are read around each end only.
         town = Town()
@@ -206,6 +232,33 @@ class TestWhoMayUseIt:
         town = Town().road([(0, 0), (500, 0)], "Line", kind)
         for mode in ("car", "bike", "foot"):
             assert town.route((0, 0), (500, 0), mode) is None
+
+    @pytest.mark.parametrize(
+        ("kind", "tags", "mode", "kmh"),
+        [
+            ("motorway", {}, "car", 105),
+            ("motorway", {"ramp": 1}, "car", 45),
+            ("path", {}, "foot", 4.8),
+            ("path", {"subclass": "steps"}, "foot", 2.5),
+            ("minor", {}, "bike", 16),
+            ("track", {}, "bike", 10),
+            # A footpath is for pushing a bike along, unless it says otherwise.
+            ("path", {}, "bike", 5),
+            ("path", {"subclass": "cycleway"}, "bike", 16),
+            ("path", {"bicycle": "yes"}, "bike", 16),
+        ],
+    )
+    def test_how_fast(
+        self, kind: str, tags: Dict[str, Any], mode: str, kmh: float
+    ) -> None:
+        route = Town().road([(0, 0), (900, 0)], "", kind, **tags)
+        found = route.find((0, 0), (900, 0), mode)
+        assert found.metres / found.seconds * 3.6 == pytest.approx(kmh, rel=0.01)
+
+    def test_nobody_walks_along_an_expressway(self) -> None:
+        town = Town().road([(0, 0), (900, 0)], "", "trunk", expressway=1)
+        assert town.route((0, 0), (900, 0), "foot") is None
+        assert town.route((0, 0), (900, 0), "car") is not None
 
     def test_a_ferry_is_named_and_takes_its_time(self) -> None:
         town = Town().road([(-500, 0), (0, 0)], "Quay")
@@ -253,6 +306,31 @@ class TestStartAndEnd:
         gap = route.start_gap_m if flip else route.end_gap_m
         assert gap == pytest.approx(120, abs=2)
 
+    def test_a_street_that_leads_nowhere_is_passed_over(self) -> None:
+        # It leaves the map, one way, so nobody can set off along it.
+        town = Town().road([(-500, 0), (500, 0)], "Street")
+        town.road([(400, 0), (400, 300)], "To Outside", oneway=1)
+        route = town.find((400, 120), (-400, 0))
+        assert roads(route) == ["Street"]
+        assert route.start_gap_m == pytest.approx(120, abs=2)
+
+    def test_five_kilometres_is_measured_in_every_direction(self) -> None:
+        town = Town().road([(0, 0), (500, 0)], "Street")
+        assert town.route((-4_500, 0), (500, 0)) is not None
+        # 4.5 km each way is 6.4 km off.
+        assert town.route((-4_500, 4_500), (500, 0)) is None
+
+    @pytest.mark.parametrize("flip", [False, True])
+    def test_across_the_date_line(self, flip: bool) -> None:
+        tiles: Dict[Any, Any] = {}
+        line = [(-17.0, 179.98), (-17.0, 180.02)]
+        add_line(tiles, "transportation", line, {"class": "minor"})
+        rows = {path: body for path, _t, _m, body in tile_rows(tiles)}
+        ends = [(-17.0, 179.985), (-17.0, -179.985)]
+        route = find_route(*(ends[::-1] if flip else ends), "car", rows.get)
+        assert route is not None
+        assert route.metres == pytest.approx(3_190, rel=0.01)
+
     def test_no_road_for_miles(self) -> None:
         town = Town().road([(0, 0), (500, 0)], "Street")
         assert town.route((0, 0), (0, 9_000)) is None
@@ -264,6 +342,57 @@ class TestStartAndEnd:
         town.road(shore, "Fjord Road", "primary", zooms=(11, 14))
         route = town.find((0, 0), (400, 0))
         assert route.metres == pytest.approx(28_400, rel=0.01)
+
+
+class TestWhatIsRead:
+    @pytest.mark.parametrize(("km", "between"), [(100, 11), (200, 9)])
+    def test_the_further_the_coarser(self, km: int, between: int) -> None:
+        asked: List[str] = []
+
+        def read(path: str) -> None:
+            asked.append(path)
+
+        assert find_route(at(0, 0), at(km * 1_000, 0), "car", read) is None
+        zooms = [int(path.split("/")[1]) for path in asked]
+        assert min(zooms) == between
+        assert zooms.count(between) < 700
+        # Every street is read near both ends.
+        ends = [tile_of(14, *at(*end)) for end in ((0, 0), (km * 1_000, 0))]
+        assert {f"tiles/{z}/{x}/{y}.pbf" for z, x, y in ends} <= set(asked)
+
+
+class TestFoundBefore:
+    def _town(self) -> Tuple[Dict[str, Any], List[str]]:
+        town = Town().road([(0, 0), (900, 0)], "Street")
+        return {path: body for path, _t, _m, body in tile_rows(town.tiles)}, []
+
+    def test_each_way_of_travelling_is_its_own_answer(self) -> None:
+        rows, _ = self._town()
+        kept = FoundRoutes()
+        by = {
+            mode: kept.find("map", at(0, 0), at(900, 0), mode, rows.get)
+            for mode in ("car", "foot", "bike")
+        }
+        assert len({route.seconds for route in by.values() if route}) == 3
+
+    def test_only_the_last_few_are_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(map_routes, "_MAX_KEPT", 2)
+        rows, asked = self._town()
+
+        def read(path: str) -> Any:
+            asked.append(path)
+            return rows.get(path)
+
+        def worked_out(end: int) -> bool:
+            asked.clear()
+            assert kept.find("map", at(0, 0), at(end, 0), "car", read) is not None
+            return bool(asked)
+
+        kept = FoundRoutes()
+        assert [worked_out(end) for end in (100, 200, 300)] == [True] * 3
+        assert not worked_out(300)
+        assert not worked_out(200)
+        assert worked_out(100)
 
 
 class TestSteps:
@@ -396,6 +525,16 @@ class TestDamagedTiles:
                 damaged[random.randrange(len(damaged))] = random.randrange(256)
             rows[path] = bytes(damaged)
         find_route(at(-500, 0), at(0, 400), "car", rows.get)
+
+    def test_a_road_that_cannot_be_read_does_not_hide_the_others(self) -> None:
+        town = Town().road([(-500, 0), (500, 0)], "Main")
+        rows = {path: body for path, _t, _m, body in tile_rows(town.tiles)}
+        # A line whose last number is cut off, on a layer of its own.
+        line = _field(2, _field(2, b"\0\0") + _uint(3, LINE) + _field(4, b"\x09\x80"))
+        broken = _field(1, b"transportation") + line + _field(3, b"class")
+        broken += _field(4, _field(1, b"minor")) + _uint(5, EXTENT) + _uint(15, 2)
+        rows = {path: _field(3, broken) + body for path, body in rows.items()}
+        assert find_route(at(-500, 0), at(500, 0), "car", rows.get) is not None
 
     def test_an_endless_tile_is_given_up_on(
         self, monkeypatch: pytest.MonkeyPatch
