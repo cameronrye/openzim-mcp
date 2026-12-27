@@ -1,0 +1,192 @@
+"""Build small map archives shaped like the ones Kiwix publishes.
+
+``maps2zim`` writes OpenMapTiles vector tiles at ``tiles/{z}/{x}/{y}.pbf`` and
+one ``search/<place>`` page per named place, and turns the full-text index off.
+The two HTML templates below copy its output (openzim/maps v0.2.1), so the tests
+read what a published archive holds. The tile encoder is written from the Mapbox
+Vector Tile 2.1 spec and shares no code with the decoder under test.
+"""
+
+from __future__ import annotations
+
+import math
+import struct
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Sequence, Tuple
+
+from libzim.writer import Creator, Hint, Item, StringProvider
+
+TILE_MIME = "application/x-protobuf"
+EXTENT = 4096
+POINT, LINE, POLYGON = 1, 2, 3
+
+Pixel = Tuple[int, int]
+Feature = Tuple[int, Sequence[Pixel], Dict[str, Any]]
+
+
+def _varint(value: int) -> bytes:
+    out = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        if value:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return bytes(out)
+
+
+def _field(number: int, payload: bytes) -> bytes:
+    return _varint(number << 3 | 2) + _varint(len(payload)) + payload
+
+
+def _uint(number: int, value: int) -> bytes:
+    return _varint(number << 3) + _varint(value)
+
+
+def _zigzag(value: int) -> int:
+    return value * 2 if value >= 0 else -value * 2 - 1
+
+
+def _value(value: Any) -> bytes:
+    if isinstance(value, bool):
+        return _uint(7, int(value))
+    if isinstance(value, int):
+        return _uint(6, _zigzag(value))
+    if isinstance(value, float):
+        return _varint(3 << 3 | 1) + struct.pack("<d", value)
+    return _field(1, str(value).encode("utf-8"))
+
+
+def _geometry(points: Sequence[Pixel]) -> bytes:
+    commands: List[int] = []
+    x = y = 0
+    for index, (px, py) in enumerate(points):
+        if index == 0:
+            commands.append(1 << 3 | 1)  # MoveTo, once
+        elif index == 1:
+            commands.append((len(points) - 1) << 3 | 2)  # LineTo, the rest
+        commands += [_zigzag(px - x), _zigzag(py - y)]
+        x, y = px, py
+    return b"".join(_varint(c) for c in commands)
+
+
+def layer(name: str, features: Iterable[Feature]) -> bytes:
+    """Encode one tile layer from ``(geometry type, pixels, tags)`` rows."""
+    keys: List[str] = []
+    values: List[bytes] = []
+    body = _field(1, name.encode())
+    for kind, points, tags in features:
+        packed = b""
+        for key, value in tags.items():
+            encoded = _value(value)
+            if key not in keys:
+                keys.append(key)
+            if encoded not in values:
+                values.append(encoded)
+            packed += _varint(keys.index(key)) + _varint(values.index(encoded))
+        body += _field(
+            2, _field(2, packed) + _uint(3, kind) + _field(4, _geometry(points))
+        )
+    body += b"".join(_field(3, key.encode()) for key in keys)
+    body += b"".join(_field(4, value) for value in values)
+    return _field(3, body + _uint(5, EXTENT) + _uint(15, 2))
+
+
+def pixel(z: int, x: int, y: int, lat: float, lon: float) -> Pixel:
+    """Where ``lat``/``lon`` falls inside tile ``z/x/y`` (Web Mercator)."""
+    n = 2**z
+    mercator = math.log(math.tan(math.pi / 4 + math.radians(lat) / 2))
+    return (
+        round(((lon + 180) / 360 * n - x) * EXTENT),
+        round(((1 - mercator / math.pi) / 2 * n - y) * EXTENT),
+    )
+
+
+def place_page(label: str, lat: float, lon: float, zoom: int = 6) -> str:
+    """The redirect page maps2zim writes for one place."""
+    url = f"../index.html#lat={lat}&lon={lon}&zoom={zoom}"
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>{label}</title>
+    <meta charset="utf-8">
+    <link rel="icon" type="image/x-icon" href="../favicon.ico" />
+    <meta http-equiv="refresh" content="0;URL='{url}'" />
+    <link rel="stylesheet" href="../assets/styles.css">
+</head>
+<body>
+    <div class="container">
+        <div class="icon">🗺️</div>
+        <h1>Opening Map</h1>
+        <div class="subtitle">Navigating to your location...</div>
+        <div class="location">{label}</div>
+        <div class="spinner"></div>
+        <div class="fallback">
+            If you're not redirected, <a href="{url}">click here to open the map</a>
+        </div>
+    </div>
+</body>
+</html>"""
+
+
+def disambiguation_page(name: str, places: Sequence[Tuple[str, float, float]]) -> str:
+    """The page maps2zim writes when several places share one name."""
+    links = "\n".join(
+        f'<a href="../index.html#lat={lat}&lon={lon}&zoom=10" class="place-item"> '
+        f'<div class="place-label">{label}</div> '
+        f'<div class="place-coords">Lat: {lat:.2f}, Lon: {lon:.2f}</div> </a>'
+        for label, lat, lon in places
+    )
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head><title>{name} - Disambiguation</title></head>
+<body>
+    <div class="container">
+        <div class="header">
+            <div class="icon">🌍</div>
+            <h1>{name}</h1>
+            <div class="subtitle">Disambiguation</div>
+            <div class="description">
+                This place name refers to <span class="count">{len(places)}</span>
+                different locations.
+            </div>
+        </div>
+        <div class="places-list">
+{links}
+        </div>
+    </div>
+</body>
+</html>"""
+
+
+class _Item(Item):
+    def __init__(self, path: str, title: str, mime: str, content: Any) -> None:
+        super().__init__()
+        self._row = (path, title, mime, content)
+
+    def get_path(self) -> str:
+        return self._row[0]
+
+    def get_title(self) -> str:
+        return self._row[1]
+
+    def get_mimetype(self) -> str:
+        return self._row[2]
+
+    def get_contentprovider(self) -> StringProvider:
+        return StringProvider(self._row[3])
+
+    def get_hints(self) -> Dict[Hint, bool]:
+        return {Hint.FRONT_ARTICLE: self._row[2] == "text/html"}
+
+
+def write_zim(
+    path: Path, rows: Iterable[Tuple[str, str, str, Any]], *, indexed: bool = False
+) -> Path:
+    """Write ``(path, title, mime, content)`` rows; unindexed like maps2zim."""
+    with Creator(path).config_indexing(indexed, "eng") as creator:
+        for row in rows:
+            creator.add_item(_Item(*row))
+        creator.set_mainpath("index.html")
+    return path

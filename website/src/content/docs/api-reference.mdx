@@ -73,7 +73,7 @@ different next move.
 | `0_hits` | The index was searched and matched nothing | Broaden the query, or use `zim_search(mode="title")` for an exact title |
 | `low_relevance` | Hits came back, but none token-match the query | Same as `0_hits` — treat it as a miss, not a ranking problem |
 | `bad_query` | The query could not be parsed into anything searchable | Rewrite it; punctuation-only and stop-word-only queries land here |
-| `no_xapian_index` | This archive ships no full-text index | Full-text search cannot work here at all. Use `zim_search(mode="title")` or `zim_browse` |
+| `no_xapian_index` | This archive ships no full-text index, so only titles were searched | Any results are title matches, and an empty page says nothing about the article text. Try another name, or `zim_browse`. A search with a `namespace` or `content_type` filter needs the index and stays empty |
 | `bad_namespace` | The namespace does not exist in this archive | Call `zim_metadata` for the real namespace list — old and new archives use different schemes |
 | `no_content_type_match` | The `content_type` filter excluded everything | Drop the filter, or widen it |
 | `sample_only` | The page exhausted a **sampled** discovery, so `done` is deliberately held at `false` (and a `next_cursor` is still issued) rather than claiming completeness | Switch to `zim_browse(mode="walk")` for exhaustive iteration. `total` here is the sample size, not the namespace size |
@@ -427,6 +427,15 @@ The four branches are **mutually exclusive**. Setting more than one (e.g. `entry
 | `compact_budget` | **Inert on this tool.** It is declared in the signature but never forwarded, so it does not cap the response. Only `zim_query` honors it |
 
 **Smart retrieval:** if direct path access fails, single-entry mode falls back through a five-step ladder (see [Smart retrieval](/openzim-mcp/docs/smart-retrieval/)); resolved paths are cached. When fallback resolves to a different path, the response carries a `requested_path` key alongside `path`.
+
+#### Map archives
+
+Kiwix's OpenStreetMap archives hold vector tiles at `tiles/{z}/{x}/{y}.pbf` and one `search/<place>` page per named place. Both read as text on the article branch:
+
+- A **tile** lists its named places, landmarks, points of interest and streets, each with a latitude and longitude, most important first. It also names the neighbouring tiles the archive holds. A city-centre tile can run to about 25,000 tokens, so set `max_content_length` and page with `content_offset`.
+- A **place page** gives the position and the tiles that show it.
+
+`binary=True` still returns the raw tile. These archives have no full-text index, so a search matches place names only: streets and points of interest are found by reading a tile. The server draws no map images and computes no routes.
 
 ---
 

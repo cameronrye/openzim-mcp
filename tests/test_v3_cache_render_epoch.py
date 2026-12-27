@@ -42,8 +42,10 @@ from openzim_mcp.bundle import (
 from openzim_mcp.cache import OpenZimMcpCache
 from openzim_mcp.config import OpenZimMcpConfig
 from openzim_mcp.content_processor import ContentProcessor
+from openzim_mcp.map_entries import render_map_entry
 from openzim_mcp.security import PathValidator
 from openzim_mcp.zim_operations import ZimOperations
+from tests._map_archive_helpers import POINT, POLYGON, TILE_MIME, layer, place_page
 
 # The key shapes a 3.0.0 process wrote, reconstructed literally. Nothing in
 # them encodes the server build, which is the whole defect.
@@ -211,6 +213,23 @@ _RENDER_FIXTURE_HTML = f"""
 </main></body></html>
 """
 
+_MAP_FIXTURE = (
+    (
+        "search/Valletta",
+        "text/html",
+        place_page("Valletta", 35.89833, 14.5125).encode("utf-8"),
+    ),
+    (
+        "tiles/14/8852/6439.pbf",
+        TILE_MIME,
+        layer(
+            "place",
+            [(POINT, [(1948, 1948)], {"name": "Valletta", "class": "city", "rank": 4})],
+        )
+        + layer("water", [(POLYGON, [(0, 0), (9, 0), (9, 9)], {"class": "ocean"})]),
+    ),
+)
+
 # (epoch, sha256) over the rendering these caches hold. If this assertion
 # fails, the server renders something different from what a cache written by
 # the current epoch contains: bump ``_RENDER_EPOCH`` in openzim_mcp/bundle.py,
@@ -218,8 +237,8 @@ _RENDER_FIXTURE_HTML = f"""
 # digest. The epoch is part of the pin so that reverting a bump fails too —
 # pinning the digest alone let ``r3`` go back to ``r2`` with every suite green.
 _PINNED_RENDER_FINGERPRINT = (
-    "r5",
-    "27f19291db0e70bd3f00d397b6a2fb56ce75a47e10aec983d60500c8b0de69bc",
+    "r6",
+    "440f9340b14e82907cc3ea9af967da7a5290c0a07a16e1a8217ce059dd7163ad",
 )
 
 
@@ -257,6 +276,12 @@ def _render_fingerprint(content_processor: ContentProcessor) -> str:
                 [s["id"], s["level"], s["char_start"], s["char_end"]] for s in sections
             ],
             "entry_text": entry_text,
+            # A map archive's tiles and place pages (#524) take another route
+            # into the same caches.
+            "map_text": [
+                render_map_entry(path, mime, content, lambda _path: True)
+                for path, mime, content in _MAP_FIXTURE
+            ],
         },
         sort_keys=True,
     )
@@ -295,7 +320,7 @@ _RANKING_FIXTURE_PATHS = (
     "a/category/c/page/2/",
 )
 _PINNED_RANKING_FINGERPRINT = (
-    "r5",
+    "r6",
     "5d5745359f1eaa811b415ce912d61851e74d0fcc475704852100369c371896f4",
 )
 
@@ -346,7 +371,7 @@ _RANKING_CODE_NAMES = (
     "demote_crawl_artefacts",
 )
 _PINNED_RANKING_CODE = (
-    "r5",
+    "r6",
     "4373b37abb6d2593b636d9a3f2980b06454fb63cb42a014100f8094d7772006a",
 )
 
@@ -435,7 +460,7 @@ _TRANSLATION_FULLTEXT_ORDER = [
     "med.gov/ency/imagepages/1.htm",
 ]
 _PINNED_FULLTEXT_ORDER = (
-    "r5",
+    "r6",
     {
         "asthma": {
             "search": _DEMOTED_FULLTEXT_ORDER,

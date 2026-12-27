@@ -1,0 +1,491 @@
+"""Readable text for the entries of an OpenStreetMap archive.
+
+Kiwix publishes map archives (``maps2zim``; StreetZim shares the layout) whose
+content is Mapbox vector tiles at ``tiles/{z}/{x}/{y}.pbf`` plus one
+``search/<place>`` page per named place. Neither reads as an article: a tile is
+protobuf, and a place page is the loading screen of a redirect into a JavaScript
+viewer. This module turns a tile into a list of what it names and where, and a
+place page into the position it encodes and the tiles that show it.
+
+Only the parts of the Mapbox Vector Tile 2.1 format a text listing needs are
+decoded, so there is no dependency to carry. Everything read here comes from the
+archive and is untrusted: a tile that is malformed or decompresses past
+``_MAX_TILE_BYTES`` is reported as unreadable, never raised.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import re
+import struct
+import zlib
+from collections import Counter
+from html import unescape
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple
+
+logger = logging.getLogger(__name__)
+
+HasEntry = Callable[[str], bool]
+
+_TILE_MIME = "application/x-protobuf"
+_TILE_PATH_RE = re.compile(r"tiles/\d{1,2}/\d{1,9}/\d{1,9}\.pbf")
+# Published tiles reach about 1.5 MB. The cap bounds a compressed bomb.
+_MAX_TILE_BYTES = 16_000_000
+_GZIP_MAGIC = b"\x1f\x8b"
+_MAX_NAME_CHARS = 200
+
+_POINT, _LINE = 1, 2
+
+# OpenMapTiles layers that carry names, in reading order. A named feature on any
+# other layer is still listed, last, so another schema loses nothing.
+_SECTIONS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    ("Places", ("place",)),
+    (
+        "Landmarks and nature",
+        ("aerodrome_label", "park", "mountain_peak", "water_name", "waterway"),
+    ),
+    ("Points of interest", ("poi",)),
+    ("Streets and roads", ("transportation_name",)),
+)
+_OTHER_SECTION = "Other named features"
+
+_PLACE_PREFIX = "search/"
+_PLACE_LINK_RE = re.compile(
+    r"index\.html#lat=(-?\d{1,3}(?:\.\d{1,20})?)&(?:amp;)?lon=(-?\d{1,3}(?:\.\d{1,20})?)"
+)
+_PLACE_LABEL_RE = re.compile(r'<div class="(?:place-label|location)">([^<]*)</div>')
+# The closest tile a place can point at, and how many levels out the wider one
+# sits: about 2 km and 30 km across at mid latitudes.
+_MAX_ZOOM = 14
+_AREA_ZOOM_STEP = 4
+
+
+class _Feature(NamedTuple):
+    layer: str
+    kind: int
+    tags: Dict[str, Any]
+    geometry: bytes
+    extent: int
+
+
+class _Tile(NamedTuple):
+    z: int
+    x: int
+    y: int
+
+    @property
+    def path(self) -> str:
+        return f"tiles/{self.z}/{self.x}/{self.y}.pbf"
+
+    @property
+    def decimals(self) -> int:
+        """Decimal places one tile unit is worth at this zoom."""
+        return max(1, int(math.log10(2**self.z * 4096 / 360)))
+
+    def position(self, px: float, py: float) -> Tuple[float, float]:
+        """``(latitude, longitude)`` at a fraction of the way across the tile."""
+        n = 2**self.z
+        mercator = math.pi * (1 - 2 * (self.y + py) / n)
+        return (
+            math.degrees(math.atan(math.sinh(mercator))),
+            (self.x + px) / n * 360 - 180,
+        )
+
+
+def render_map_entry(
+    path: str, mime_type: str, content: bytes, has_entry: Optional[HasEntry] = None
+) -> Optional[str]:
+    """Text for a map tile or place page, or ``None`` for any other entry.
+
+    ``has_entry`` says whether the archive holds a path. Tiles are only pointed
+    at when it confirms them; without it, none are.
+    """
+    if not may_be_map_entry(path, mime_type):
+        return None
+    has_entry = has_entry or (lambda _path: False)
+    if path.startswith(_PLACE_PREFIX):
+        return _render_place_page(content, has_entry)
+    z, x, y = (int(part) for part in path[len("tiles/") : -len(".pbf")].split("/"))
+    try:
+        if max(x, y) >= 2**z:
+            raise ValueError("tile address is off the map")
+        return _render_tile(_Tile(z, x, y), _decode_tile(content), has_entry)
+    except (ValueError, IndexError, struct.error, zlib.error) as e:
+        logger.debug("unreadable map tile %s: %s", path, e)
+        return f"(Map tile that could not be read: {len(content):,} bytes)"
+
+
+def may_be_map_entry(path: str, mime_type: str) -> bool:
+    """Whether an entry is worth reading for ``render_map_entry``."""
+    return (
+        mime_type.startswith(_TILE_MIME) and _TILE_PATH_RE.fullmatch(path) is not None
+    ) or (mime_type.startswith("text/html") and path.startswith(_PLACE_PREFIX))
+
+
+def first_lines(text: str, max_words: int) -> str:
+    """The whole lines of ``text`` that fit in ``max_words``, at least one.
+
+    Cutting mid-line would leave a place with half of its coordinates.
+    """
+    kept: List[str] = []
+    for line in text.splitlines():
+        max_words -= len(line.split())
+        if kept and max_words < 0:
+            break
+        kept.append(line)
+    return "\n".join(kept)
+
+
+# --- Place pages -----------------------------------------------------------
+
+
+def _render_place_page(content: bytes, has_entry: HasEntry) -> Optional[str]:
+    html = content.decode("utf-8", errors="replace")
+    positions = _PLACE_LINK_RE.findall(html)
+    labels = _PLACE_LABEL_RE.findall(html)
+    if len(labels) == 1:
+        # A redirect page repeats its one link in a meta tag and an anchor.
+        positions = list(dict.fromkeys(positions))
+    if not positions or len(positions) != len(labels):
+        return None
+    lines = ["Position on the map (latitude, longitude):", ""]
+    for label, (lat, lon) in zip(labels, positions):
+        lines.append(f"- {_one_line(unescape(label))}: {lat}, {lon}")
+        tiles = _tiles_at(float(lat), float(lon), has_entry)
+        if tiles:
+            wider = f"; wider area `{tiles[1].path}`" if len(tiles) > 1 else ""
+            lines.append(f"  Map tile: `{tiles[0].path}`{wider}")
+    return "\n".join(lines)
+
+
+def _tiles_at(lat: float, lon: float, has_entry: HasEntry) -> List[_Tile]:
+    """The closest tile the archive holds here, then a wider one."""
+    if not (-85 < lat < 85 and -180 <= lon < 180):
+        return []
+    closest = next(
+        (t for t in _tiles_above(lat, lon, _MAX_ZOOM) if has_entry(t.path)), None
+    )
+    if closest is None:
+        return []
+    area = next(
+        (
+            t
+            for t in _tiles_above(lat, lon, closest.z - _AREA_ZOOM_STEP)
+            if has_entry(t.path)
+        ),
+        None,
+    )
+    return [closest, area] if area else [closest]
+
+
+def _tiles_above(lat: float, lon: float, zoom: int) -> Iterator[_Tile]:
+    """Tiles covering a point, from ``zoom`` outwards."""
+    mercator = math.asinh(math.tan(math.radians(lat)))
+    for z in range(zoom, -1, -1):
+        n = 2**z
+        yield _Tile(
+            z, int((lon + 180) / 360 * n), int((1 - mercator / math.pi) / 2 * n)
+        )
+
+
+# --- Tile listing ----------------------------------------------------------
+
+
+def _render_tile(tile: _Tile, features: List[_Feature], has_entry: HasEntry) -> str:
+    sections, unnamed = _group(tile, features)
+    south, west = tile.position(0, 1)
+    north, east = tile.position(1, 0)
+    places = tile.decimals
+    lines = [
+        f"# Map tile {tile.z}/{tile.x}/{tile.y}",
+        "",
+        f"Covers latitude {south:.{places}f} to {north:.{places}f}, "
+        f"longitude {west:.{places}f} to {east:.{places}f}.",
+    ]
+    nearby = _nearby(tile, has_entry)
+    if nearby:
+        lines.append(f"Nearby tiles: {nearby}")
+    if not any(sections.values()):
+        lines += ["", "No named features on this tile."]
+    else:
+        lines.append("Each entry ends with its latitude, longitude.")
+    for heading, rows in sections.items():
+        if rows:
+            lines += ["", f"## {heading} ({len(rows):,})", "", *rows]
+    if unnamed:
+        lines += ["", "## Mapped without a name", "", _count_unnamed(unnamed)]
+    return "\n".join(lines)
+
+
+def _nearby(tile: _Tile, has_entry: HasEntry) -> str:
+    z, x, y = tile
+    around = (
+        ("north", _Tile(z, x, y - 1)),
+        ("east", _Tile(z, x + 1, y)),
+        ("south", _Tile(z, x, y + 1)),
+        ("west", _Tile(z, x - 1, y)),
+        ("zoom out", _Tile(z - 1, x // 2, y // 2)),
+    )
+    return ", ".join(f"{name} `{t.path}`" for name, t in around if has_entry(t.path))
+
+
+def _group(
+    tile: _Tile, features: List[_Feature]
+) -> Tuple[Dict[str, List[str]], List[_Feature]]:
+    """Listing rows by section, most important first, and the unnamed rest."""
+    section_of = {
+        layer: (heading, order)
+        for heading, layers in _SECTIONS
+        for order, layer in enumerate(layers)
+    }
+    found: Dict[str, List[Tuple[int, float, str, str]]] = {
+        heading: [] for heading, _layers in _SECTIONS
+    }
+    found[_OTHER_SECTION] = []
+    unnamed: List[_Feature] = []
+    streets: set[str] = set()
+    for feature in features:
+        label = _label(feature.tags)
+        if not label:
+            unnamed.append(feature)
+            continue
+        anchor = _anchor(feature)
+        if anchor is None:
+            continue
+        # A street is cut into a piece per junction; one row is enough.
+        if feature.layer == "transportation_name":
+            if label in streets:
+                continue
+            streets.add(label)
+        heading, order = section_of.get(feature.layer, (_OTHER_SECTION, 0))
+        lat, lon = tile.position(*anchor)
+        kind = _kind(feature)
+        row = (
+            f"- {label}{f' ({kind})' if kind else ''} "
+            f"{lat:.{tile.decimals}f}, {lon:.{tile.decimals}f}"
+        )
+        found[heading].append((order, _rank(feature.tags), label.casefold(), row))
+    return (
+        {
+            heading: list(dict.fromkeys(row for *_key, row in sorted(rows)))
+            for heading, rows in found.items()
+        },
+        unnamed,
+    )
+
+
+def _label(tags: Dict[str, Any]) -> str:
+    local = _one_line(tags.get("name") or tags.get("ref") or "")
+    english = _one_line(tags.get("name:en") or tags.get("name_en") or "")
+    if english and local and english != local:
+        return f"{english} / {local}"
+    return english or local
+
+
+def _one_line(value: Any) -> str:
+    """Archive text that cannot start a line, a heading or a list of its own."""
+    return " ".join(str(value).split())[:_MAX_NAME_CHARS]
+
+
+def _kind(feature: _Feature) -> str:
+    tags = feature.tags
+    parts = [tags.get("subclass") or tags.get("class")]
+    if feature.layer == "aerodrome_label":
+        parts.append(tags.get("iata"))
+    if feature.layer == "mountain_peak" and tags.get("ele") is not None:
+        parts.append(f"{tags['ele']} m")
+    return ", ".join(_one_line(part).replace("_", " ") for part in parts if part)
+
+
+def _rank(tags: Dict[str, Any]) -> float:
+    rank = tags.get("rank")
+    return float(rank) if isinstance(rank, (int, float)) else math.inf
+
+
+def _count_unnamed(features: List[_Feature]) -> str:
+    classes: Dict[str, Counter[str]] = {}
+    for feature in features:
+        name = _one_line(feature.tags.get("class") or "").replace("_", " ")
+        classes.setdefault(feature.layer, Counter())[name] += 1
+    out = []
+    for layer, counts in sorted(classes.items(), key=lambda kv: -kv[1].total()):
+        common = [name for name, _count in counts.most_common(4) if name][:3]
+        detail = f" ({', '.join(common)})" if common else ""
+        name = _one_line(layer).replace("_", " ")
+        out.append(f"{name} {counts.total():,}{detail}")
+    return "; ".join(out)
+
+
+def _anchor(feature: _Feature) -> Optional[Tuple[float, float]]:
+    """Where to say a feature is, as fractions of the tile, or ``None``.
+
+    Tiles repeat features from a buffer around them. A point out there belongs
+    to the neighbour, which lists it. A street or an area is placed by the part
+    of it that is on this tile.
+    """
+    extent = feature.extent
+    inside = [
+        (x, y)
+        for x, y in _vertices(feature.geometry)
+        if 0 <= x < extent and 0 <= y < extent
+    ]
+    if not inside:
+        return None
+    if feature.kind == _POINT:
+        x, y = inside[0]
+    elif feature.kind == _LINE:
+        x, y = inside[len(inside) // 2]
+    else:
+        xs, ys = zip(*inside)
+        x, y = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+    return x / extent, y / extent
+
+
+# --- Mapbox Vector Tile decoding -------------------------------------------
+
+
+def _decode_tile(content: bytes) -> List[_Feature]:
+    if content.startswith(_GZIP_MAGIC):
+        stream = zlib.decompressobj(wbits=31)
+        content = stream.decompress(content, _MAX_TILE_BYTES)
+        if stream.unconsumed_tail:
+            raise ValueError("tile decompresses past the size cap")
+    if len(content) > _MAX_TILE_BYTES:
+        raise ValueError("tile is past the size cap")
+    return [
+        feature
+        for number, layer in _fields(content)
+        if number == 3
+        for feature in _decode_layer(_as_bytes(layer))
+    ]
+
+
+def _decode_layer(data: bytes) -> Iterator[_Feature]:
+    name, extent = "", 4096
+    keys: List[str] = []
+    values: List[Any] = []
+    raw_features: List[bytes] = []
+    for number, value in _fields(data):
+        if number == 1:
+            name = _text(value)
+        elif number == 2:
+            raw_features.append(_as_bytes(value))
+        elif number == 3:
+            keys.append(_text(value))
+        elif number == 4:
+            values.append(_decode_value(_as_bytes(value)))
+        elif number == 5:
+            extent = _as_int(value)
+    if extent < 1:
+        raise ValueError("tile layer has no extent")
+    for raw in raw_features:
+        kind, tags, geometry = 0, b"", b""
+        for number, value in _fields(raw):
+            if number == 2:
+                tags = _as_bytes(value)
+            elif number == 3:
+                kind = _as_int(value)
+            elif number == 4:
+                geometry = _as_bytes(value)
+        indexes = list(_varints(tags))
+        yield _Feature(
+            name,
+            kind,
+            {keys[k]: values[v] for k, v in zip(indexes[::2], indexes[1::2])},
+            geometry,
+            extent,
+        )
+
+
+def _decode_value(data: bytes) -> Any:
+    for number, value in _fields(data):
+        if number == 1:
+            return _text(value)
+        if number == 2:
+            return struct.unpack("<f", _as_bytes(value))[0]
+        if number == 3:
+            return struct.unpack("<d", _as_bytes(value))[0]
+        if number == 6:
+            return _unzigzag(_as_int(value))
+        if number == 7:
+            return bool(value)
+        return _as_int(value)
+    return None
+
+
+def _vertices(geometry: bytes) -> Iterator[Tuple[int, int]]:
+    """Every vertex of a feature, in tile units."""
+    stream = _varints(geometry)
+    x = y = 0
+    for command in stream:
+        operation, count = command & 7, command >> 3
+        if operation == 7:  # ClosePath carries no coordinates
+            continue
+        for _ in range(count):
+            dx, dy = next(stream, None), next(stream, None)
+            if dx is None or dy is None:
+                return
+            x, y = x + _unzigzag(dx), y + _unzigzag(dy)
+            yield x, y
+
+
+def _fields(data: bytes) -> Iterator[Tuple[int, Any]]:
+    """``(field number, value)`` for each field of a protobuf message."""
+    at = 0
+    while at < len(data):
+        key, at = _varint(data, at)
+        wire = key & 7
+        if wire == 0:
+            value, at = _varint(data, at)
+            yield key >> 3, value
+            continue
+        if wire == 2:
+            size, at = _varint(data, at)
+        elif wire in (1, 5):
+            size = 8 if wire == 1 else 4
+        else:
+            raise ValueError(f"unknown protobuf wire type {wire}")
+        if at + size > len(data):
+            raise ValueError("protobuf field runs past the end")
+        yield key >> 3, data[at : at + size]
+        at += size
+
+
+def _varints(data: bytes) -> Iterator[int]:
+    at = 0
+    while at < len(data):
+        value, at = _varint(data, at)
+        yield value
+
+
+def _varint(data: bytes, at: int) -> Tuple[int, int]:
+    value = shift = 0
+    while shift < 64:
+        byte = data[at]
+        at += 1
+        value |= (byte & 0x7F) << shift
+        if byte < 0x80:
+            return value, at
+        shift += 7
+    raise ValueError("protobuf varint is too long")
+
+
+def _unzigzag(value: int) -> int:
+    return (value >> 1) ^ -(value & 1)
+
+
+def _as_bytes(value: Any) -> bytes:
+    if not isinstance(value, bytes):
+        raise ValueError("protobuf field has the wrong type")
+    return value
+
+
+def _as_int(value: Any) -> int:
+    if not isinstance(value, int):
+        raise ValueError("protobuf field has the wrong type")
+    return value
+
+
+def _text(value: Any) -> str:
+    return _as_bytes(value).decode("utf-8", errors="replace")

@@ -101,6 +101,13 @@ def canonical_result_path(path: str) -> str:
     return path.split("?", 1)[0].split("#", 1)[0]
 
 
+# What a page of title matches cannot tell its reader on its own.
+_TITLES_ONLY_HINT = "This archive has no full-text index, so only titles were searched."
+
+# "where is Valletta" names a title behind words no title contains.
+_WHERE_IS_RE = re.compile(r"^\s*where(?:\s+(?:is|are)|['\u2019]s)\s+", re.IGNORECASE)
+
+
 def _no_fulltext_index_payload(
     query: str,
     *,
@@ -1066,14 +1073,8 @@ class _SearchMixin:
                 # independent (the old string-match on the exception text
                 # didn't even match libzim's current wording).
                 if not archive.has_fulltext_index:
-                    return cast(
-                        "SearchResponse",
-                        attach_meta(
-                            _no_fulltext_index_payload(
-                                query, offset=offset, limit=limit
-                            ),
-                            reason="no_xapian_index",
-                        ),
+                    return self._search_titles_only(
+                        archive, validated_path, query, limit=limit, offset=offset
                     )
                 # Resolve the archive-type preset once using the already-open
                 # archive handle (avoids a second archive open for metadata).
@@ -1233,6 +1234,82 @@ class _SearchMixin:
         except Exception as e:
             logger.error(f"Search failed for {validated_path}: {e}")
             raise OpenZimMcpArchiveError(f"Search operation failed: {e}") from e
+
+    def _search_titles_only(
+        self,
+        archive: Archive,
+        validated_path: Path,
+        query: str,
+        *,
+        limit: int,
+        offset: int,
+    ) -> "SearchResponse":
+        """Answer a search from titles when the archive has no full-text index.
+
+        Map archives (#524) name their towns in the title index and ship no
+        other, so an empty page here told a caller the town was not there. The
+        ``no_xapian_index`` reason stays on every page, hits or not: titles are
+        all that was searched, and a miss says nothing about the text.
+
+        Not cached here: ``find_entry_by_title_data`` caches the lookup.
+        """
+        window = min(offset + limit, _UNPAGED_LIMIT_CAP)
+        found = self.find_entry_by_title_data(str(validated_path), query, limit=window)
+        if not found["results"]:
+            subject = _WHERE_IS_RE.sub("", query).rstrip(" ?")
+            if subject and subject != query:
+                found = self.find_entry_by_title_data(
+                    str(validated_path), subject, limit=window
+                )
+        matches = found["results"]
+        if not matches:
+            return cast(
+                "SearchResponse",
+                attach_meta(
+                    _no_fulltext_index_payload(query, offset=offset, limit=limit),
+                    reason="no_xapian_index",
+                ),
+            )
+        rows = [
+            self._search_result_row(
+                archive,
+                match["path"],
+                rank=rank,
+                query=query,
+                snippet_length=None,
+                max_paragraphs=None,
+                validated_path=validated_path,
+            )
+            for rank, match in enumerate(matches[offset:], start=offset + 1)
+        ]
+        done = found["done"]
+        page_info: Dict[str, Any] = {
+            "offset": offset,
+            "limit": limit,
+            "returned_count": len(rows),
+        }
+        next_cursor: Optional[str] = None
+        if not done:
+            page_info["total_is_lower_bound"] = True
+            if window < _UNPAGED_LIMIT_CAP:
+                page_info["next_offset"] = window
+                next_cursor = self._search_page_cursor(
+                    query, limit=limit, last_index=window, validated_path=validated_path
+                )
+        payload = attach_meta(
+            {
+                "query": query,
+                "results": rows,
+                "next_cursor": next_cursor,
+                "total": len(matches),
+                "done": done,
+                "page_info": page_info,
+            },
+            reason="no_xapian_index",
+            suggestions=found["_meta"].get("suggestions"),
+        )
+        payload["_meta"]["hint"] = _TITLES_ONLY_HINT
+        return cast("SearchResponse", payload)
 
     def _alt_spellings_from_title_index(
         self, validated_path: Path, query: str, *, limit: int
@@ -1821,6 +1898,9 @@ class _SearchMixin:
                 f"Continue from the offset below, or re-run with a smaller "
                 f"`limit` and page through._\n\n"
             )
+
+        if (payload.get("_meta") or {}).get("reason") == "no_xapian_index":
+            result_text += f"_Note: {_TITLES_ONLY_HINT}_\n\n"
 
         # Compact one-liner footer — see the matching comment in the simple
         # search renderer above for rationale.
