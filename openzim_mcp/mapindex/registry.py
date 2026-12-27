@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 AUTO_INDEX_MAX_BYTES = 500_000_000
 # How long a question waits for its map to be indexed before it is answered from
 # the tiles alone. Clients give up on a call after about a minute.
-MAX_WAIT_S = 10.0
+MAX_WAIT_S = 20.0
 MAX_KEPT = 4
 
 

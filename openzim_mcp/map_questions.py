@@ -23,6 +23,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Protocol,
     Sequence,
     Tuple,
 )
@@ -221,44 +222,76 @@ _SIGHTS = "attraction castle gallery monument museum ruins theatre viewpoint zoo
 _KINDS: Dict[str, str] = {
     "accommodation": "lodging hotel hostel guest_house motel",
     "airport": "@aerodrome_label aerodrome",
+    "basketball court": "basketball",
     "bathroom": "toilets",
+    "bicycle shop": "bicycle",
+    "bike parking": "bicycle_parking",
+    "bike rental": "bicycle_rental",
+    "bike shop": "bicycle",
     "bookshop": "books",
     "bookstore": "books",
-    "bus stop": "bus_stop",
     "bus station": "bus_station",
+    "bus stop": "bus_stop",
+    "camp ground": "campsite camp_site caravan_site",
+    "campground": "campsite camp_site caravan_site",
+    "campsite": "campsite camp_site caravan_site",
+    "car dealer": "car",
     "car park": "parking",
+    "car repair": "car_repair",
     "cash machine": "atm",
     "castle": "castle fort",
+    "cemetery": "cemetery grave_yard",
     "chemist": "pharmacy chemist",
     "church": "christian church church_cathedral",
     "city": "city",
+    "city hall": "town_hall townhall",
     "clothes shop": "clothes clothing_store",
     "coffee": "cafe coffee coffee_shop",
     "coffee shop": "cafe coffee coffee_shop",
+    "consulate": "diplomatic embassy",
+    "convenience store": "convenience convenience_store",
     "dentist": "dentist",
+    "diy store": "hardware doityourself",
     "doctor": "doctors doctor clinic",
     "drugstore": "pharmacy chemist",
+    "electronics store": "electronics computer",
+    "embassy": "diplomatic embassy",
+    "estate agent": "estate_agent",
     "ferry": "ferry_terminal",
     "filling station": "fuel gas_station !charging_station",
     "food": "restaurant cafe fast_food food_court",
+    "football field": "soccer american_football",
+    "football pitch": "soccer",
     "gallery": "gallery art_gallery",
+    "garage": "car_repair",
     "gas station": "fuel gas_station !charging_station",
+    "gift shop": "gift",
+    "graveyard": "cemetery grave_yard",
     "grocery": "grocery supermarket convenience greengrocer",
     "grocery store": "grocery supermarket convenience greengrocer",
     "gym": "fitness_centre sports_centre gym",
+    "hardware store": "hardware doityourself",
     "hill": "@mountain_peak",
     "hotel": "hotel",
+    "jeweller": "jewelry",
+    "jewellery shop": "jewelry",
     "lake": "lake",
+    "liquor store": "alcohol alcohol_shop wine",
+    "mechanic": "car_repair",
     "metro station": "subway subway_entrance",
     "mosque": "muslim mosque",
     "mountain": "@mountain_peak",
+    "mountain hut": "alpine_hut wilderness_hut",
     "movie theater": "cinema",
     "neighborhood": "suburb quarter neighbourhood",
     "neighbourhood": "suburb quarter neighbourhood",
+    "off licence": "alcohol alcohol_shop wine",
     "park": "@park park",
     "peak": "@mountain_peak",
+    "pet shop": "pet",
     "petrol station": "fuel gas_station !charging_station",
     "pharmacy": "pharmacy chemist",
+    "picnic area": "picnic_site picnic_table",
     "place of worship": "place_of_worship",
     "place to eat": "restaurant cafe fast_food food_court",
     "place to stay": "lodging hotel hostel guest_house motel",
@@ -269,37 +302,47 @@ _KINDS: Dict[str, str] = {
     "restroom": "toilets",
     "river": "river",
     "road": "@transportation_name",
+    "shoe shop": "shoes",
     "shop": "shop grocery clothing_store alcohol_shop butcher bakery supermarket",
-    "station": "station halt bus_station",
     "sight": _SIGHTS,
-    "thing to do": _SIGHTS,
-    "thing to see": _SIGHTS,
-    "tourist attraction": _SIGHTS,
+    "soccer field": "soccer",
+    "soccer pitch": "soccer",
+    "station": "station halt bus_station",
     "store": "shop grocery clothing_store alcohol_shop butcher bakery supermarket",
     "street": "@transportation_name",
     "subway station": "subway subway_entrance",
     "synagogue": "jewish synagogue",
     "temple": "hindu buddhist temple",
+    "tennis court": "tennis",
     "theater": "theatre",
+    "thing to do": _SIGHTS,
+    "thing to see": _SIGHTS,
     "toilet": "toilets",
+    "tourist attraction": _SIGHTS,
     "town": "town city",
+    "town hall": "town_hall townhall",
     "train station": "station halt",
+    "tram stop": "tram_stop",
     "vet": "veterinary",
     "village": "village hamlet",
+    "water fountain": "drinking_water",
     "wc": "toilets",
+    "wine shop": "wine alcohol",
 }
 # Words that are already the tag.
 _PLAIN_KINDS = frozenset(
-    "artwork atm attraction bakery bank bar bay beach bench butcher cafe campsite "
-    "camp_site cemetery charging_station cinema clinic college community_centre "
-    "convenience_store courthouse department_store embassy fast_food ferry_terminal "
-    "fire_station florist fuel garden golf_course guest_house hairdresser hamlet "
-    "harbor hospital hostel ice_cream island kindergarten laundry library mall "
-    "marina marketplace memorial monument motel museum nightclub optician parking "
-    "pier pitch playground police post_box post_office quarter restaurant ruins "
-    "school shelter sports_centre stadium suburb supermarket swimming_pool taxi "
-    "telephone theatre toilets town_hall travel_agency university veterinary "
-    "viewpoint water waterfall zoo".split()
+    "arts_centre artwork atm attraction bakery bank bar bay beach bench "
+    "bicycle_parking bicycle_rental butcher cafe canal charging_station "
+    "cinema cliff clinic college community_centre courthouse department_store "
+    "dog_park drinking_water fast_food ferry_terminal fire_station florist "
+    "fuel furniture garden garden_centre golf_course government guest_house "
+    "hairdresser hamlet harbor hospital hostel ice_cream island kindergarten "
+    "kiosk laundry lawyer library mall marina marketplace memorial monument "
+    "motel museum newsagent nightclub optician parcel_locker parking pier "
+    "pitch playground police post_box post_office quarter recycling "
+    "restaurant ruins school shelter sports_centre stadium suburb supermarket "
+    "swimming_pool taxi telephone theatre toilets tram_stop travel_agency "
+    "university veterinary viewpoint water waterfall zoo".split()
 )
 # Layers drawn from far enough out that a coarser tile lists them too, so a wide
 # area can be read in a few tiles.
@@ -434,30 +477,94 @@ class Nearby(NamedTuple):
 
 
 class Found(NamedTuple):
-    """Every match within ``radius_m``, nearest first, and what else is there."""
+    """Every match within ``radius_m``, nearest first, and what else is there.
+
+    With no ``radius_m`` they come from the index of the whole map, and are
+    ``complete`` when there are no others on it.
+    """
 
     features: List[Nearby]
-    radius_m: float
+    radius_m: Optional[float]
     kinds: Counter[str]
+    complete: bool = True
+
+
+class OnMap(Protocol):
+    """One thing in the index of a map."""
+
+    @property
+    def label(self) -> str: ...  # noqa: D102
+    @property
+    def kind(self) -> str: ...  # noqa: D102
+    @property
+    def layer(self) -> str: ...  # noqa: D102
+    @property
+    def lat(self) -> float: ...  # noqa: D102
+    @property
+    def lon(self) -> float: ...  # noqa: D102
+
+
+# The nearest of a kind from the index, or ``None`` when the map has no index.
+LookFurther = Callable[[Point, "_Wanted", int], Optional[Sequence[OnMap]]]
+# A street in the index is one point somewhere along it.
+_SAME_STREET_M = 10_000
 
 
 def nearest_features(
-    lat: float, lon: float, what: str, read: ReadTile, *, enough: int = 20
+    lat: float,
+    lon: float,
+    what: str,
+    read: ReadTile,
+    *,
+    enough: int = 20,
+    too_few: Optional[int] = None,
+    look_further: Optional[LookFurther] = None,
 ) -> Optional[Found]:
     """What is around a point, or ``None`` when no tile shows it.
 
     Tiles are read a ring at a time until ``enough`` matches are certain to be
     the nearest ones. Only matches inside the reported radius are returned:
-    past it, a nearer one could sit on a tile that was not read.
+    past it, a nearer one could sit on a tile that was not read. With fewer than
+    ``too_few`` of them, or than ``enough``, ``look_further`` finds the rest.
     """
     wanted = _wanted(what)
     for home in _tiles_above(lat, lon, wanted.zoom()):
         if home.z < _MIN_ZOOM:
             break
         found = _search_around(home, (lat, lon), wanted, read, enough)
-        if found is not None:
+        if found is None:
+            continue
+        # Streets are a line of their own under a list of everything.
+        listed = sum(1 for f in found.features if what or f.layer != _STREET_LAYER)
+        if look_further is None or listed >= (too_few or enough):
             return found
+        ask_for = enough + len(found.features)
+        more = look_further((lat, lon), wanted, ask_for)
+        if more is None:
+            return found
+        return _with_the_rest(found, (lat, lon), more, len(more) < ask_for)
     return None
+
+
+def _with_the_rest(
+    found: Found, origin: Point, more: Sequence[OnMap], complete: bool
+) -> Found:
+    """``found`` on the tiles, then what the index has beyond them."""
+    features = list(found.features)
+    cut = [item for item in features if item.layer in CUT_LAYERS]
+    for item in more:
+        at = item.lat, item.lon
+        distance = metres(origin, at)
+        if distance <= (found.radius_m or 0) or any(
+            (item.layer, item.label) == (known.layer, known.label)
+            and metres(at, (known.lat, known.lon)) < _SAME_STREET_M
+            for known in cut
+        ):
+            continue
+        features.append(
+            Nearby(item.label or "Unnamed", item.kind, distance, *at, 5, item.layer)
+        )
+    return Found(features, None, found.kinds, complete)
 
 
 def _search_around(
@@ -653,12 +760,19 @@ def _distance(metres: float) -> str:
 
 
 class NamedPlace(NamedTuple):
-    """A place a question starts from."""
+    """A place a question starts from. ``near`` is the town it is in or by."""
 
     label: str
     kind: str
     lat: float
     lon: float
+    near: str = ""
+
+    @property
+    def described(self) -> str:
+        kind = f" ({self.kind})" if self.kind else ""
+        near = f", near {self.near}" if self.near else ""
+        return f"{self.label}{kind}{near}"
 
     @property
     def point(self) -> Point:
@@ -728,6 +842,7 @@ def render_nearby(
     limit: int,
     offset: int,
     max_chars: Optional[int] = None,
+    look_further: Optional[LookFurther] = None,
 ) -> Optional[str]:
     """The answer to a "near" or "in" question, or ``None`` with no tile there.
 
@@ -735,7 +850,14 @@ def render_nearby(
     gives for the next page names the first place it left out.
     """
     found = nearest_features(
-        place.lat, place.lon, question.what, read, enough=offset + limit + 1
+        place.lat,
+        place.lon,
+        question.what,
+        read,
+        enough=offset + limit + 1,
+        # What is 40 km away is not in the town, unless that is the nearest.
+        too_few=1 if question.ask == "in" else None,
+        look_further=look_further,
     )
     if found is None:
         return None
@@ -753,7 +875,9 @@ def _render_page(
     near = f"{place.lat:.5f}, {place.lon:.5f}"
     if place.label:
         near = f"{place.label} ({near})"
-    within = f"within {found.radius_m / 1000:.1f} km"
+    within = "on this map"
+    if found.radius_m is not None:
+        within = f"within {found.radius_m / 1000:.1f} km"
     # A place is not near itself.
     features = [
         f for f in found.features if not (f.layer == "place" and f.label == place.label)
@@ -775,11 +899,15 @@ def _render_page(
             none = f'Nothing on the map is named or marked "{what}"'
         else:
             none = f"No {what} on this map"
-        lines = [f"{none} {within} of {near}."]
+        lines = [f"{none}."]
+        if found.radius_m is not None:
+            lines = [f"{none} {within} of {near}."]
         if kinds:
             lines += ["", f"Kinds of place there: {kinds}."]
         return "\n".join(lines)
-    shown = f"{offset + 1}-{offset + len(page)} of {len(features):,} {within}"
+    shown = f"{offset + 1}-{offset + len(page)}"
+    if found.complete:
+        shown += f" of {len(features):,} {within}"
     if offset + len(page) < len(features):
         shown += f"; pass `offset={offset + len(page)}` for more"
     lines = [

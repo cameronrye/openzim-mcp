@@ -67,6 +67,14 @@ _SECTIONS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
 )
 _OTHER_SECTION = "Other named features"
 _QUALIFIED_CLASSES = frozenset({"information", "pitch", "place_of_worship", "shop"})
+# What a map calls a road by how it is drawn.
+_ROADS = {
+    "minor": "street",
+    **{
+        name: f"{name} road"
+        for name in ("primary", "secondary", "service", "tertiary", "trunk")
+    },
+}
 
 _PLACE_PREFIX = "search/"
 _PLACE_LINK_RE = re.compile(
@@ -385,6 +393,8 @@ def _kind(feature: _Feature) -> str:
     # On its own the subclass of these is an adjective: "christian", "tennis".
     if broad in _QUALIFIED_CLASSES and narrow != broad:
         narrow = f"{narrow} {broad}"
+    if feature.layer == "transportation_name":
+        narrow = _ROADS.get(str(narrow), narrow)
     parts = [narrow]
     if feature.layer == "aerodrome_label":
         known = broad not in (None, "", "other")

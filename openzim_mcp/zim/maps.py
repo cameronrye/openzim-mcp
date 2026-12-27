@@ -11,6 +11,7 @@ here as they do in the other mixins.
 import json
 import logging
 import math
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, List, NamedTuple, Optional, Tuple
 
@@ -28,6 +29,7 @@ from openzim_mcp.map_questions import (
     TOWN_CLASSES,
     MapQuestion,
     NamedPlace,
+    _Wanted,
     distinct_places,
     fold_name,
     metres_between,
@@ -37,6 +39,8 @@ from openzim_mcp.map_questions import (
     render_far,
     render_nearby,
 )
+from openzim_mcp.mapindex.reader import IndexedFeature, MapIndex
+from openzim_mcp.mapindex.registry import IndexState, MapIndexes
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +55,10 @@ _MAX_LABEL_TILES = 2_048
 # About two seconds of reading.
 _MAX_LABEL_BYTES = 12_000_000
 _MAX_PLACES = 10
+# How far from a town's label its streets may be, and the longest name to look
+# for a town at the end of.
+_IN_TOWN_M = 15_000
+_MAX_PLACE_WORDS = 8
 _DEFAULT_NEARBY = 20
 _MAX_NEARBY = 100
 
@@ -196,34 +204,152 @@ def _place_pages(archive: Archive, name: str) -> List[NamedPlace]:
     return distinct_places(places)
 
 
-def _find_places(archive: Archive, bounds: _Bounds, name: str) -> List[NamedPlace]:
-    """Where a question starts from: coordinates, a page, or a label."""
+class _Lookup:
+    """The index of a map for the length of one question, fetched when needed.
+
+    The first use may wait seconds for it, so what a page or a tile can answer
+    is asked of them first.
+    """
+
+    def __init__(
+        self, indexes: MapIndexes, archive: Archive, path: Path, *, start: bool = True
+    ) -> None:
+        self._get = partial(indexes.get, archive, path)
+        self._start = start
+        self._name = path.name
+        self._state: Optional[IndexState] = None
+
+    def if_ready(self) -> Optional[MapIndex]:
+        """The index if there is one already."""
+        if self._state is None:
+            state = self._get(start=False)
+            if state.map_index is None:
+                return None
+            self._state = state
+        return self._state.map_index
+
+    def wait(self) -> Optional[MapIndex]:
+        """The index, made now if the map is small enough."""
+        if self._state is None:
+            self._state = self._get(start=self._start)
+        return self._state.map_index
+
+    @property
+    def note(self) -> str:
+        """What to add to an answer that went without the index it needed."""
+        status = self._state.status if self._state else "ready"
+        limits = (
+            "only its towns and landmarks can be found by name, and only the 6 km "
+            "around a place is searched"
+        )
+        if status == "building":
+            return (
+                f"\n\nThis map is still being indexed. Until it is, {limits}. Ask "
+                "again in a few seconds for the rest."
+            )
+        if status == "too_large":
+            return (
+                f"\n\nThis map is too large to index while answering, so {limits}. "
+                f"`openzim-mcp build map-index {self._name}`, run once where the "
+                "server is, lifts both limits."
+            )
+        return ""
+
+
+def _find_places(
+    archive: Archive, bounds: _Bounds, name: str, lookup: _Lookup
+) -> List[NamedPlace]:
+    """Where a question starts from: coordinates, a page, a label, or the index."""
     point = parse_coordinates(name)
     if point:
         return [NamedPlace("", "", *point)]
-    names = [name]
+    readings = [(name, "")]
     if name.lower().startswith("the "):
-        names.append(name[4:])
-    # "Sliema, Malta" and "Sliema in Malta" name one town.
-    names += [name.split(mark, 1)[0] for mark in (",", " in ") if mark in name]
+        readings.append((name[4:], ""))
+    # "Sliema, Malta" and "High Street in Sliema" say which one is meant.
+    for mark in (",", " in "):
+        if mark in name:
+            before, after = name.split(mark, 1)
+            readings.append((before, after))
     labels: Optional[List[Tuple[_Tile, bytes]]] = None
-    for candidate in names:
+    for candidate, town in readings:
         if not fold_name(candidate):
             continue
         places = _place_pages(archive, candidate)
-        if not places:
+        if not places and not lookup.if_ready():
             if labels is None:
                 labels = _label_tiles(archive, bounds)
             places = places_named(candidate, labels)
+        if not places:
+            places = _in_index(lookup, candidate)
+        if places and town:
+            places = _nearest_to(places, _find_places(archive, bounds, town, lookup))
         if places:
             return places[:_MAX_PLACES]
+    # "High Street Sliema", with nothing to show where the town begins.
+    words = name.split()
+    if 1 < len(words) <= _MAX_PLACE_WORDS and lookup.wait():
+        for at in range(len(words) - 1, 0, -1):
+            towns = [
+                place
+                for place in _in_index(lookup, " ".join(words[at:]), whole=True)
+                if place.kind in TOWN_CLASSES
+            ]
+            places = _in_index(lookup, " ".join(words[:at])) if towns else []
+            if places:
+                return _nearest_to(places, towns)[:_MAX_PLACES]
     return []
+
+
+def _in_index(lookup: _Lookup, name: str, *, whole: bool = False) -> List[NamedPlace]:
+    """What the index has by that name; with ``whole``, by exactly that name."""
+    map_index = lookup.wait()
+    if map_index is None:
+        return []
+    kept: List[NamedPlace] = []
+    for found in map_index.named(name):
+        if whole and fold_name(name) not in map(fold_name, found.label.split(" / ")):
+            continue
+        # A town has a label and a node; a chain has branches streets apart.
+        apart = 100 if found.layer == "poi" else 1_000
+        place = NamedPlace(found.label, found.kind, found.lat, found.lon)
+        if any(
+            place.label == other.label and metres_between(place, other) < apart
+            for other in kept
+        ):
+            continue
+        if found.layer != "place":
+            # What is named after a town and stands in it was not the question.
+            if kept and any(
+                other.kind in TOWN_CLASSES and metres_between(place, other) < _IN_TOWN_M
+                for other in kept
+            ):
+                continue
+            place = place._replace(near=map_index.town_near(found.lat, found.lon))
+        kept.append(place)
+    return kept
+
+
+def _nearest_to(places: List[NamedPlace], towns: List[NamedPlace]) -> List[NamedPlace]:
+    """``places`` from the nearest to the town they were said to be in.
+
+    Those far from it are left out, unless they all are: a country is named by
+    its middle.
+    """
+    if not towns:
+        return places
+    town = towns[0]
+    ordered = sorted(places, key=lambda place: metres_between(place, town))
+    close = [p for p in ordered if metres_between(p, town) <= _IN_TOWN_M]
+    return close or ordered
 
 
 class _MapMixin:
     """Map methods for ZimOperations."""
 
     if TYPE_CHECKING:
+
+        _map_indexes: MapIndexes
 
         def _validate_zim_path(self, zim_file_path: str) -> Path:
             """Resolve via ``ZimOperations`` on the concrete coordinator."""
@@ -251,9 +377,8 @@ class _MapMixin:
         question = parse_map_question(query)
         if question is None and not topic:
             return None
-        with _zim_ops_mod.zim_archive(
-            self._validate_zim_path(zim_file_path)
-        ) as archive:
+        path = self._validate_zim_path(zim_file_path)
+        with _zim_ops_mod.zim_archive(path) as archive:
             bounds = _map_bounds(archive)
             if bounds is None:
                 return None
@@ -261,10 +386,11 @@ class _MapMixin:
                 if archive.has_fulltext_index:
                     return None
                 question = MapQuestion("where", "", topic)
-            places = _find_places(archive, bounds, question.place)
+            lookup = _Lookup(self._map_indexes, archive, path)
+            places = _find_places(archive, bounds, question.place, lookup)
             starts = places
             if question.ask == "far":
-                starts = _find_places(archive, bounds, question.what)
+                starts = _find_places(archive, bounds, question.what, lookup)
             if not (places and starts):
                 # Articles may still answer it when the archive has any indexed.
                 if question.ask not in ("near", "far") or archive.has_fulltext_index:
@@ -272,8 +398,8 @@ class _MapMixin:
                 missing = question.what if places else question.place
                 return (
                     f'No place called "{missing}" on this map. Use the name of a '
-                    "town or landmark, or coordinates such as "
-                    f"`{_example_question(question, bounds)}`."
+                    "town, street or landmark, or coordinates such as "
+                    f"`{_example_question(question, bounds)}`.{lookup.note}"
                 )
             if question.ask == "far":
                 return render_far(starts[0], places[0])
@@ -283,6 +409,7 @@ class _MapMixin:
                 archive,
                 question,
                 places,
+                lookup,
                 limit=max(1, min(limit or _DEFAULT_NEARBY, _MAX_NEARBY)),
                 offset=max(0, offset),
                 max_chars=max_chars,
@@ -306,8 +433,7 @@ def _example_question(question: MapQuestion, bounds: _Bounds) -> str:
 def _render_where(archive: Archive, places: List[NamedPlace]) -> str:
     lines = ["Position on the map (latitude, longitude):", ""]
     for place in places:
-        kind = f" ({place.kind})" if place.kind else ""
-        lines.append(f"- {place.label}{kind}: {place.lat:.5f}, {place.lon:.5f}")
+        lines.append(f"- {place.described}: {place.lat:.5f}, {place.lon:.5f}")
         tiles = tile_pointer(place.lat, place.lon, archive.has_entry_by_path)
         if tiles:
             lines.append(f"  {tiles}")
@@ -318,6 +444,7 @@ def _render_near(
     archive: Archive,
     question: MapQuestion,
     places: List[NamedPlace],
+    lookup: _Lookup,
     *,
     limit: int,
     offset: int,
@@ -326,21 +453,36 @@ def _render_near(
     place, *others = places
     note = ""
     if others:
-        listed = "; ".join(f"{p.label} {p.lat:.5f}, {p.lon:.5f}" for p in others)
+        listed = "; ".join(f"{p.described} {p.lat:.5f}, {p.lon:.5f}" for p in others)
         note = (
             f"\n\nOther places with that name: {listed}. "
             "Ask again with the coordinates of the one you meant."
         )
-    answer = render_nearby(
-        question,
-        place,
-        _reader(archive),
-        limit=limit,
-        offset=offset,
-        max_chars=None if max_chars is None else max_chars - len(note),
-    )
+
+    def look_further(
+        at: Tuple[float, float], wanted: _Wanted, most: int
+    ) -> Optional[List[IndexedFeature]]:
+        map_index = lookup.wait()
+        return None if map_index is None else map_index.nearest(*at, wanted, limit=most)
+
+    def ask(max_chars: Optional[int]) -> Optional[str]:
+        return render_nearby(
+            question,
+            place,
+            _reader(archive),
+            limit=limit,
+            offset=offset,
+            max_chars=max_chars,
+            look_further=look_further,
+        )
+
+    answer = ask(None)
     if answer is None:
         return f"This map does not cover {place.lat:.5f}, {place.lon:.5f}."
+    # Whether the index was missed is known once the question has been answered.
+    note += lookup.note
+    if max_chars is not None and len(answer) + len(note) > max_chars:
+        answer = ask(max_chars - len(note)) or answer
     return answer + note
 
 

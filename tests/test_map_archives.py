@@ -314,7 +314,7 @@ class TestUnfamiliarTiles:
                 [(LINE, [(1, 1), (9, 9)], {"ref": "A1", "class": "trunk"})],
             )
         )
-        assert "- A1 (trunk) " in text
+        assert "- A1 (trunk road) " in text
 
     def test_every_truncation_of_a_tile_is_handled(self) -> None:
         whole = _valletta_tile()

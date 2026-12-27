@@ -349,7 +349,9 @@ class TestNearby:
     def test_says_what_point_and_how_far_it_looked(self, map_zim: Path) -> None:
         answer = _ask(map_zim, "hospitals near Valletta")
         assert re.search(r"Valletta \(35\.89833, 14\.5125\d*\)", answer)
-        assert re.search(r"within \d+\.\d km", answer)
+        assert "1-2 of 2 on this map." in answer
+        answer = _ask(map_zim, "hospitals near Valletta", limit=1)
+        assert re.search(r"1-1 of 2 within \d+\.\d km", answer)
 
     def test_looks_further_out_when_nothing_is_close(self, map_zim: Path) -> None:
         rows = _rows(_ask(map_zim, "petrol stations near Valletta"))
@@ -378,7 +380,7 @@ class TestNearby:
     def test_a_street_is_as_near_as_its_nearest_point(self, kiwix_zim: Path) -> None:
         rows = _rows(_ask(kiwix_zim, "streets near Valletta"))
         assert len(rows) == 1
-        assert re.search(r"Triq il-Merkanti \(minor\), 1\d m ", rows[0])
+        assert re.search(r"Triq il-Merkanti \(street\), 1\d m ", rows[0])
 
     def test_starts_from_coordinates(self, map_zim: Path) -> None:
         rows = _rows(_ask(map_zim, "cafes near 35.89833, 14.5125"))
@@ -418,7 +420,7 @@ class TestNearby:
         assert "Corner Cafe" in _ask(map_zim, "35.89833, 14.5125")
 
     def test_a_kind_that_is_not_there_says_none(self, map_zim: Path) -> None:
-        assert "No zoos on this map within" in _ask(map_zim, "zoos near Valletta")
+        assert "No zoos on this map." in _ask(map_zim, "zoos near Valletta")
 
     def test_starts_from_the_town_not_the_middle_of_its_area(
         self, map_zim: Path
