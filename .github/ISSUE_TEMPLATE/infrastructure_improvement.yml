@@ -177,7 +177,7 @@ body:
         - label: No breaking changes to existing processes
         - label: Backward compatible with current tooling
         - label: Supports all target platforms (Linux, Windows, macOS)
-        - label: Works with all supported Python versions (3.12, 3.13)
+        - label: Works with all supported Python versions (3.12, 3.13, 3.14)
 
   - type: textarea
     id: resources-required

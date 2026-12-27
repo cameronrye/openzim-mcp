@@ -2,7 +2,7 @@
 Shared timeout utilities for OpenZIM MCP server.
 
 Provides cross-platform timeout functionality. Workers run in bounded
-``ThreadPoolExecutor`` pools so a sustained timeout rate can't accumulate
+thread pools so a sustained timeout rate can't accumulate
 unkillable worker threads. Two SEPARATE pools are kept so the two very
 different workloads can't starve each other (M20/M23):
 
@@ -36,9 +36,10 @@ import contextlib
 import logging
 import os
 import threading
-import weakref
-from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Callable, Dict, Type, TypeVar
+from collections import deque
+from concurrent.futures import Executor, Future
+from functools import partial
+from typing import Any, Callable, Deque, Dict, List, Tuple, Type, TypeVar
 
 from .exceptions import OpenZimMcpTimeoutError
 
@@ -47,74 +48,106 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 
-# CPython internals used to spawn daemon worker threads. Guarded so a future
-# interpreter that renames them degrades to the (non-daemon) stdlib executor
-# rather than failing to import.
-try:  # pragma: no cover - import-time capability probe
-    from concurrent.futures.thread import _worker
-
-    _DAEMON_INTERNALS_AVAILABLE = True
-except Exception:  # pragma: no cover
-    _DAEMON_INTERNALS_AVAILABLE = False
-
-
-class _DaemonThreadPoolExecutor(ThreadPoolExecutor):
-    """A ``ThreadPoolExecutor`` whose worker threads are daemon threads.
+class _DaemonExecutor(Executor):
+    """A bounded thread pool whose workers never hold up interpreter exit.
 
     M21: a worker stuck inside an uninterruptible libzim call (an archive open
     on a wedged NFS/SMB mount — exactly the scenario this module guards) would
-    otherwise block interpreter exit forever. ``concurrent.futures`` registers
-    an atexit hook that puts a shutdown sentinel on each worker's queue and
-    JOINS it, and ``threading._shutdown()`` joins every non-daemon thread
-    regardless. A hung worker never dequeues the sentinel, so the join never
-    returns: Ctrl-C prints the shutdown logs and then the process hangs and
-    must be SIGKILLed. Daemon threads are skipped by both join paths, so the
-    process can always exit; the hung worker is abandoned (the OS reclaims it
-    on exit), which is the correct outcome for a dead mount.
+    otherwise block exit forever. ``ThreadPoolExecutor`` joins its workers at
+    exit, so Ctrl-C prints the shutdown logs and then the process hangs and
+    must be SIGKILLed. Daemon threads are skipped; the hung worker is abandoned
+    (the OS reclaims it on exit), which is the correct outcome for a dead mount.
+
+    ``ThreadPoolExecutor`` has no option for this. Overriding its private
+    methods worked until Python 3.14 rearranged them, and the fallback then
+    brought the hang back without a word. So this is a whole pool, built on
+    public parts only.
     """
 
-    def _adjust_thread_count(self) -> None:  # pragma: no cover - thread spawn
-        # The daemon path reimplements CPython 3.12/3.13's
-        # ``_adjust_thread_count`` (it must, to mark the worker daemon and skip
-        # the ``_threads_queues`` atexit join). Those internals are not stable
-        # across Python versions — e.g. 3.14 dropped ``_initializer`` /
-        # ``_initargs`` and changed ``_worker``'s signature. If the internals
-        # we rely on are absent / changed, fall back to the stdlib (non-daemon)
-        # behaviour so the pool keeps working: the exit-hang mitigation (M21)
-        # is lost on that interpreter, but correctness is preserved and nothing
-        # crashes mid-submission.
+    def __init__(self, max_workers: int, name: str) -> None:
+        self._max_workers = max_workers
+        self._name = name
+        self._calls: Deque[Tuple["Future[Any]", Callable[[], Any]]] = deque()
+        self._workers: List[threading.Thread] = []
+        # Workers not running a call. Exact, because it only changes under the
+        # lock: a stale count would queue a call behind a stuck worker while
+        # the pool still had room to start another.
+        self._idle = 0
+        self._closed = False
+        self._changed = threading.Condition()
+
+    def submit(self, fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> "Future[T]":
+        """Queue ``fn(*args, **kwargs)``, starting a worker if none is free."""
+        future: "Future[T]" = Future()
+        with self._changed:
+            if self._closed:
+                raise RuntimeError("cannot submit a call after shutdown")
+            # Before queueing, so a thread that cannot start leaves nothing
+            # behind for a later worker to run.
+            if len(self._calls) >= self._idle:
+                self._start_worker()
+            self._calls.append((future, partial(fn, *args, **kwargs)))
+            self._changed.notify()
+        return future
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        """Refuse new calls; workers leave once the queue is empty."""
+        dropped: List["Future[Any]"] = []
+        with self._changed:
+            self._closed = True
+            if cancel_futures:
+                dropped = [future for future, _ in self._calls]
+                self._calls.clear()
+            self._changed.notify_all()
+        # Outside the lock: cancelling runs the futures' own callbacks.
+        for future in dropped:
+            future.cancel()
+        if wait:
+            for worker in self._workers:
+                worker.join()
+
+    def _start_worker(self) -> None:
+        """Add a worker if there is room. The caller holds the lock."""
+        if len(self._workers) >= self._max_workers:
+            return
+        worker = threading.Thread(
+            name=f"{self._name}_{len(self._workers)}", target=self._work, daemon=True
+        )
+        worker.start()
+        self._workers.append(worker)
+        self._idle += 1
+
+    def _work(self) -> None:
+        running = True
+        while running:
+            running = self._run_next_call()
+
+    def _run_next_call(self) -> bool:
+        """Wait for a call and run it; False once the pool has shut down.
+
+        One call per frame, so an idle worker holds no reference to the last
+        call and the archive it had open.
+        """
+        with self._changed:
+            while not self._calls:
+                if self._closed:
+                    return False
+                self._changed.wait()
+            future, call = self._calls.popleft()
+            self._idle -= 1
         try:
-            self._spawn_daemon_worker()
-        except Exception:
-            super()._adjust_thread_count()
-
-    def _spawn_daemon_worker(self) -> None:  # pragma: no cover - thread spawn
-        if self._idle_semaphore.acquire(timeout=0):
-            return
-
-        def weakref_cb(_: object, q: object = self._work_queue) -> None:
-            q.put(None)  # type: ignore[attr-defined]
-
-        num_threads = len(self._threads)
-        if num_threads >= self._max_workers:
-            return
-        thread_name = "%s_%d" % (self._thread_name_prefix or self, num_threads)
-        # Build the args tuple first — accessing ``_initializer`` / ``_initargs``
-        # here is what raises on an interpreter whose internals changed, BEFORE
-        # any thread is created, so the caller's fallback can run cleanly.
-        worker_args = (
-            weakref.ref(self, weakref_cb),
-            self._work_queue,
-            self._initializer,
-            self._initargs,
-        )
-        t = threading.Thread(
-            name=thread_name, target=_worker, args=worker_args, daemon=True
-        )
-        t.start()
-        self._threads.add(t)  # type: ignore[attr-defined]
-        # Deliberately NOT added to ``_threads_queues``: a daemon worker must
-        # never be joined at interpreter shutdown.
+            if future.set_running_or_notify_cancel():
+                future.set_result(call())
+        # Everything, SystemExit included: it is raised again in the caller.
+        except BaseException as error:  # NOSONAR  # noqa: B036
+            future.set_exception(error)
+        finally:
+            # The error's traceback points at this frame. Left here, the future
+            # and its error would keep each other, and the archive, alive.
+            del future, call
+        with self._changed:
+            self._idle += 1
+        return True
 
 
 def _env_int(name: str, default: int) -> int:
@@ -149,24 +182,11 @@ _POOL_SIZES: Dict[str, int] = {
     "readyz": _READYZ_MAX_WORKERS,
 }
 
-_EXECUTORS: Dict[str, ThreadPoolExecutor] = {}
+_EXECUTORS: Dict[str, _DaemonExecutor] = {}
 _EXECUTOR_LOCK = threading.Lock()
 
 
-def _make_executor(max_workers: int, name: str) -> ThreadPoolExecutor:
-    if _DAEMON_INTERNALS_AVAILABLE:
-        try:
-            return _DaemonThreadPoolExecutor(
-                max_workers=max_workers, thread_name_prefix=name
-            )
-        except Exception:  # pragma: no cover - defensive fallback
-            logger.warning(
-                "daemon timeout pool unavailable; using default ThreadPoolExecutor"
-            )
-    return ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=name)
-
-
-def _get_executor(pool: str) -> ThreadPoolExecutor:
+def _get_executor(pool: str) -> _DaemonExecutor:
     """Return the executor for ``pool`` ("io" / "regex" / "readyz"), lazily.
 
     Lazy so ``import openzim_mcp.timeout_utils`` doesn't start threads in
@@ -179,7 +199,7 @@ def _get_executor(pool: str) -> ThreadPoolExecutor:
         existing = _EXECUTORS.get(pool)
         if existing is None:
             size = _POOL_SIZES.get(pool, _IO_MAX_WORKERS)
-            existing = _make_executor(size, f"openzim-timeout-{pool}")
+            existing = _DaemonExecutor(size, f"openzim-timeout-{pool}")
             _EXECUTORS[pool] = existing
         return existing
 
