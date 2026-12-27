@@ -67,6 +67,7 @@ from openzim_mcp.zim.content import (
     entry_by_alternate_spelling,
     rewrite_well_known_path,
 )
+from openzim_mcp.zim.maps import _MapMixin
 from openzim_mcp.zim.namespace import _NamespaceMixin
 from openzim_mcp.zim.redirects import resolve_redirect_chain
 from openzim_mcp.zim.search import _SearchMixin
@@ -689,7 +690,12 @@ def _with_link_graph_report(
 
 
 class ZimOperations(
-    _ArchiveAccessMixin, _SearchMixin, _ContentMixin, _StructureMixin, _NamespaceMixin
+    _ArchiveAccessMixin,
+    _SearchMixin,
+    _ContentMixin,
+    _StructureMixin,
+    _NamespaceMixin,
+    _MapMixin,
 ):
     """Handles all ZIM file operations with caching and security.
 
@@ -1676,11 +1682,17 @@ class ZimOperations(
                 # archive is an ordinary entry wrapped in the same site
                 # chrome, and it used to be the one entry-rendering path
                 # that served the banner / skip-nav / menus.
-                content = self.content_processor.process_mime_content(
-                    bytes(item.content),
-                    mime_type,
-                    compact=compact,
-                    scope_main_content=True,
+                raw = bytes(item.content)
+                map_text = self._map_entry_text(archive, path, mime_type, raw)
+                content = (
+                    map_text
+                    if map_text is not None
+                    else self.content_processor.process_mime_content(
+                        raw,
+                        mime_type,
+                        compact=compact,
+                        scope_main_content=True,
+                    )
                 )
                 # Strip link markup BEFORE measuring, as the path fetch does.
                 # This branch skipped it, so a compact main page shipped

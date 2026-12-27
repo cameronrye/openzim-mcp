@@ -34,6 +34,7 @@ from openzim_mcp.meta import attach_meta
 from openzim_mcp.text_utils import strip_site_suffix, tokenize_for_relevance
 from openzim_mcp.title_promotion import find_title_match
 from openzim_mcp.zim._ops_base import _json
+from openzim_mcp.zim.maps import is_map
 from openzim_mcp.zim.redirects import best_effort_redirect_chain
 
 if TYPE_CHECKING:
@@ -1263,13 +1264,18 @@ class _SearchMixin:
                 )
         matches = found["results"]
         if not matches:
-            return cast(
-                "SearchResponse",
-                attach_meta(
-                    _no_fulltext_index_payload(query, offset=offset, limit=limit),
-                    reason="no_xapian_index",
-                ),
+            empty = attach_meta(
+                _no_fulltext_index_payload(query, offset=offset, limit=limit),
+                reason="no_xapian_index",
             )
+            if is_map(archive):
+                # Most of what a map names is on its tiles, not in a title.
+                subject = _WHERE_IS_RE.sub("", query).rstrip(" ?")
+                empty["_meta"]["hint"] = (
+                    f"{_TITLES_ONLY_HINT} To look on the map itself, ask `zim_query` "
+                    f'"where is {subject}" or "what is near <place>".'
+                )
+            return cast("SearchResponse", empty)
         rows = [
             self._search_result_row(
                 archive,

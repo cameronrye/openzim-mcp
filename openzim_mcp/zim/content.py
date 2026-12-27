@@ -556,6 +556,11 @@ class _ContentMixin:
         ) -> Tuple[Any, str]:
             """Resolve via ``ZimOperations`` on the concrete coordinator."""
 
+        def _map_entry_text(
+            self, archive: Archive, path: str, mime_type: str, content: bytes
+        ) -> Optional[str]:
+            """Resolve via ``ZimOperations`` on the concrete coordinator."""
+
         def _resolve_preset_for_open_archive(
             self, archive: Archive, validated_path: Optional[str] = None
         ) -> "Tuple[Optional[ArchivePreset], Optional[str]]":
@@ -1350,9 +1355,7 @@ class _ContentMixin:
             # entry-content fetch so get_zim_entry / get_entries match the
             # cleaned bundle tools.
             raw = bytes(item.content)
-            map_text = render_map_entry(
-                actual_path, content_type, raw, archive.has_entry_by_path
-            )
+            map_text = self._map_entry_text(archive, actual_path, content_type, raw)
             content = (
                 map_text
                 if map_text is not None

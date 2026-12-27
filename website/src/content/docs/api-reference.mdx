@@ -435,7 +435,24 @@ Kiwix's OpenStreetMap archives hold vector tiles at `tiles/{z}/{x}/{y}.pbf` and 
 - A **tile** lists its named places, landmarks, points of interest and streets, each with a latitude and longitude, most important first. It also names the neighbouring tiles the archive holds. A city-centre tile can run to about 25,000 tokens, so set `max_content_length` and page with `content_offset`.
 - A **place page** gives the position and the tiles that show it.
 
-`binary=True` still returns the raw tile. These archives have no full-text index, so a search matches place names only: streets and points of interest are found by reading a tile. The server draws no map images and computes no routes.
+`binary=True` still returns the raw tile. These archives have no full-text index, so `zim_search` matches the titles of place pages only. The front page (`main_page=True`) says what area the map covers and what to ask. Maps made with [StreetZim](https://github.com/jasontitus/streetzim) work the same way, and can also be searched.
+
+`zim_query` answers questions from the tiles, in both modes:
+
+| Query | Answer |
+|-------|--------|
+| `where is Valletta` | Its position, and the tiles that show it |
+| `what is near Valletta`, `what is near 35.898, 14.512` | Everything named there, nearest first, with distance and direction |
+| `hospitals near Valletta`, `restaurants in Sliema`, `nearest fuel to Mdina` | One kind of place. Everyday words work (petrol stations, churches, places to eat), and so does a name (`Lidl near Mdina`) |
+| `how far is Mdina from Valletta` | Distance and direction |
+
+What these answers cannot do:
+
+- Distances are in a straight line. The server draws no map images and computes no routes.
+- A search reaches about 6 km for most kinds and about 100 km for towns, peaks and airports. The answer always says how far it looked.
+- `in` a town means near its centre, not inside its boundary.
+- The starting point can be a town, a landmark such as an airport or a lake, or coordinates. On a Kiwix map a street, a shop or a hotel cannot be the starting point.
+- A map lists only what OpenStreetMap has and the archive kept, so "none on this map" does not prove that there are none.
 
 ---
 

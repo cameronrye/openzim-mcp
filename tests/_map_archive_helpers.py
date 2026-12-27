@@ -2,6 +2,7 @@
 
 ``maps2zim`` writes OpenMapTiles vector tiles at ``tiles/{z}/{x}/{y}.pbf`` and
 one ``search/<place>`` page per named place, and turns the full-text index off.
+StreetZim keeps the tile layout, indexes text, and names features differently.
 The two HTML templates below copy its output (openzim/maps v0.2.1), so the tests
 read what a published archive holds. The tile encoder is written from the Mapbox
 Vector Tile 2.1 spec and shares no code with the decoder under test.
@@ -12,7 +13,7 @@ from __future__ import annotations
 import math
 import struct
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from libzim.writer import Creator, Hint, Item, StringProvider
 
@@ -160,6 +161,18 @@ def disambiguation_page(name: str, places: Sequence[Tuple[str, float, float]]) -
 </html>"""
 
 
+def streetzim_page(name: str, kind: str, lat: float, lon: float) -> str:
+    """The page StreetZim writes for one named place (v1.0, trimmed of CSS)."""
+    return (
+        f'<!DOCTYPE html><html lang="en"><head><title>{name}</title></head>'
+        f'<body data-type="place"><h1>{name}</h1><p class="kind">{kind}</p>'
+        f'<div class="cta"><a class="primary" href="../index.html#dest={lat},{lon}'
+        f'&label={name}">Directions to here</a><a href="../index.html#map=14/{lat}/'
+        f'{lon}">View on map</a></div><p class="coords">{lat:.5f}, {lon:.5f}</p>'
+        "</body></html>"
+    )
+
+
 class _Item(Item):
     def __init__(self, path: str, title: str, mime: str, content: Any) -> None:
         super().__init__()
@@ -182,11 +195,17 @@ class _Item(Item):
 
 
 def write_zim(
-    path: Path, rows: Iterable[Tuple[str, str, str, Any]], *, indexed: bool = False
+    path: Path,
+    rows: Iterable[Tuple[str, str, str, Any]],
+    *,
+    indexed: bool = False,
+    metadata: Optional[Dict[str, str]] = None,
 ) -> Path:
     """Write ``(path, title, mime, content)`` rows; unindexed like maps2zim."""
     with Creator(path).config_indexing(indexed, "eng") as creator:
         for row in rows:
             creator.add_item(_Item(*row))
+        for name, value in (metadata or {}).items():
+            creator.add_metadata(name, value)
         creator.set_mainpath("index.html")
     return path

@@ -7,6 +7,10 @@ protobuf, and a place page is the loading screen of a redirect into a JavaScript
 viewer. This module turns a tile into a list of what it names and where, and a
 place page into the position it encodes and the tiles that show it.
 
+The two builders name things differently. Kiwix tags a feature ``name`` (local)
+and ``name:en``; StreetZim tags it ``name:latin`` (English) and ``name_int``
+(local), and writes a page of its own design for each place.
+
 Only the parts of the Mapbox Vector Tile 2.1 format a text listing needs are
 decoded, so there is no dependency to carry. Everything read here comes from the
 archive and is untrusted: a tile that is malformed or decompresses past
@@ -22,7 +26,17 @@ import struct
 import zlib
 from collections import Counter
 from html import unescape
-from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Container,
+    Dict,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +48,9 @@ _TILE_PATH_RE = re.compile(r"tiles/\d{1,2}/\d{1,9}/\d{1,9}\.pbf")
 _MAX_TILE_BYTES = 16_000_000
 _GZIP_MAGIC = b"\x1f\x8b"
 _MAX_NAME_CHARS = 200
+
+# What decoding a damaged tile can raise.
+TILE_ERRORS = (ValueError, IndexError, OverflowError, struct.error, zlib.error)
 
 _POINT, _LINE = 1, 2
 
@@ -49,12 +66,23 @@ _SECTIONS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ("Streets and roads", ("transportation_name",)),
 )
 _OTHER_SECTION = "Other named features"
+_QUALIFIED_CLASSES = frozenset({"information", "pitch", "place_of_worship", "shop"})
 
 _PLACE_PREFIX = "search/"
 _PLACE_LINK_RE = re.compile(
     r"index\.html#lat=(-?\d{1,3}(?:\.\d{1,20})?)&(?:amp;)?lon=(-?\d{1,3}(?:\.\d{1,20})?)"
 )
 _PLACE_LABEL_RE = re.compile(r'<div class="(?:place-label|location)">([^<]*)</div>')
+_STREETZIM_LINK_RE = re.compile(
+    r"index\.html#dest=(-?\d{1,3}(?:\.\d{1,20})?),(-?\d{1,3}(?:\.\d{1,20})?)&"
+)
+_STREETZIM_NAME_RE = re.compile(r"<h1>([^<]*)</h1>")
+_STREETZIM_KIND_RE = re.compile(r'<p class="kind">([^<]*)</p>')
+# What else a page may say: the operator, other names, an address, web links.
+_STREETZIM_DETAIL_RE = re.compile(
+    r'<p class="(?!kind"|coords"|credit")[^"]{1,40}">([^<]*)</p>'
+    r'|<li><a href="([^"]*)"[^>]*>[^<]*</a></li>'
+)
 # The closest tile a place can point at, and how many levels out the wider one
 # sits: about 2 km and 30 km across at mid latitudes.
 _MAX_ZOOM = 14
@@ -69,6 +97,20 @@ class _Feature(NamedTuple):
     extent: int
 
 
+class PlacePosition(NamedTuple):
+    """One place a page points at. The position is as the page writes it."""
+
+    label: str
+    lat: str
+    lon: str
+    kind: str = ""
+    details: Tuple[str, ...] = ()
+
+    @property
+    def described(self) -> str:
+        return f"{self.label} ({self.kind})" if self.kind else self.label
+
+
 class _Tile(NamedTuple):
     z: int
     x: int
@@ -76,7 +118,8 @@ class _Tile(NamedTuple):
 
     @property
     def path(self) -> str:
-        return f"tiles/{self.z}/{self.x}/{self.y}.pbf"
+        """The entry that holds this tile. Columns wrap at the date line."""
+        return f"tiles/{self.z}/{self.x % 2**self.z}/{self.y}.pbf"
 
     @property
     def decimals(self) -> int:
@@ -111,7 +154,7 @@ def render_map_entry(
         if max(x, y) >= 2**z:
             raise ValueError("tile address is off the map")
         return _render_tile(_Tile(z, x, y), _decode_tile(content), has_entry)
-    except (ValueError, IndexError, struct.error, zlib.error) as e:
+    except TILE_ERRORS as e:
         logger.debug("unreadable map tile %s: %s", path, e)
         return f"(Map tile that could not be read: {len(content):,} bytes)"
 
@@ -140,28 +183,72 @@ def first_lines(text: str, max_words: int) -> str:
 # --- Place pages -----------------------------------------------------------
 
 
-def _render_place_page(content: bytes, has_entry: HasEntry) -> Optional[str]:
+def place_positions(content: bytes) -> List[PlacePosition]:
+    """The places a ``search/`` page points at; empty for any other page."""
     html = content.decode("utf-8", errors="replace")
+    link = _STREETZIM_LINK_RE.search(html)
+    name = _STREETZIM_NAME_RE.search(html)
+    if link and name:
+        kind = _STREETZIM_KIND_RE.search(html)
+        details = tuple(
+            _one_line(unescape(text or url))
+            for text, url in _STREETZIM_DETAIL_RE.findall(html)
+        )
+        lat, lon = (f"{float(part):.5f}" for part in link.groups())
+        return [
+            PlacePosition(
+                _one_line(unescape(name[1])),
+                lat,
+                lon,
+                _lower_kind(_one_line(unescape(kind[1]))) if kind else "",
+                details,
+            )
+        ]
     positions = _PLACE_LINK_RE.findall(html)
     labels = _PLACE_LABEL_RE.findall(html)
     if len(labels) == 1:
         # A redirect page repeats its one link in a meta tag and an anchor.
         positions = list(dict.fromkeys(positions))
-    if not positions or len(positions) != len(labels):
+    if len(positions) != len(labels):
+        return []
+    return [
+        PlacePosition(_one_line(unescape(label)), lat, lon)
+        for label, (lat, lon) in zip(labels, positions)
+    ]
+
+
+def _lower_kind(kind: str) -> str:
+    """ "Town" as a tile writes it, and "Municipality in Malta" with its name."""
+    noun, mark, region = kind.partition(" in ")
+    return noun.lower() + mark + region
+
+
+def _render_place_page(content: bytes, has_entry: HasEntry) -> Optional[str]:
+    places = place_positions(content)
+    if not places:
         return None
     lines = ["Position on the map (latitude, longitude):", ""]
-    for label, (lat, lon) in zip(labels, positions):
-        lines.append(f"- {_one_line(unescape(label))}: {lat}, {lon}")
-        tiles = _tiles_at(float(lat), float(lon), has_entry)
+    for place in places:
+        lines.append(f"- {place.described}: {place.lat}, {place.lon}")
+        lines += [f"  {detail}" for detail in place.details if detail]
+        tiles = tile_pointer(float(place.lat), float(place.lon), has_entry)
         if tiles:
-            wider = f"; wider area `{tiles[1].path}`" if len(tiles) > 1 else ""
-            lines.append(f"  Map tile: `{tiles[0].path}`{wider}")
+            lines.append(f"  {tiles}")
     return "\n".join(lines)
+
+
+def tile_pointer(lat: float, lon: float, has_entry: HasEntry) -> str:
+    """The tiles that show a position, or nothing when the archive has none."""
+    tiles = _tiles_at(lat, lon, has_entry)
+    if not tiles:
+        return ""
+    wider = f"; wider area `{tiles[1].path}`" if len(tiles) > 1 else ""
+    return f"Map tile: `{tiles[0].path}`{wider}"
 
 
 def _tiles_at(lat: float, lon: float, has_entry: HasEntry) -> List[_Tile]:
     """The closest tile the archive holds here, then a wider one."""
-    if not (-85 < lat < 85 and -180 <= lon < 180):
+    if not (-85 < lat < 85 and -180 <= lon <= 180):
         return []
     closest = next(
         (t for t in _tiles_above(lat, lon, _MAX_ZOOM) if has_entry(t.path)), None
@@ -185,7 +272,7 @@ def _tiles_above(lat: float, lon: float, zoom: int) -> Iterator[_Tile]:
     for z in range(zoom, -1, -1):
         n = 2**z
         yield _Tile(
-            z, int((lon + 180) / 360 * n), int((1 - mercator / math.pi) / 2 * n)
+            z, int((lon + 180) / 360 * n) % n, int((1 - mercator / math.pi) / 2 * n)
         )
 
 
@@ -276,11 +363,13 @@ def _group(
 
 
 def _label(tags: Dict[str, Any]) -> str:
-    local = _one_line(tags.get("name") or tags.get("ref") or "")
+    local = _one_line(tags.get("name") or tags.get("name_int") or "")
     english = _one_line(tags.get("name:en") or tags.get("name_en") or "")
+    if not english and not tags.get("name"):
+        english = _one_line(tags.get("name:latin") or "")
     if english and local and english != local:
         return f"{english} / {local}"
-    return english or local
+    return english or local or _one_line(tags.get("ref") or "")
 
 
 def _one_line(value: Any) -> str:
@@ -290,9 +379,16 @@ def _one_line(value: Any) -> str:
 
 def _kind(feature: _Feature) -> str:
     tags = feature.tags
-    parts = [tags.get("subclass") or tags.get("class")]
+    broad, narrow = tags.get("class"), tags.get("subclass")
+    if narrow in (None, "", "yes"):
+        narrow = broad
+    # On its own the subclass of these is an adjective: "christian", "tennis".
+    if broad in _QUALIFIED_CLASSES and narrow != broad:
+        narrow = f"{narrow} {broad}"
+    parts = [narrow]
     if feature.layer == "aerodrome_label":
-        parts.append(tags.get("iata"))
+        known = broad not in (None, "", "other")
+        parts = [f"{broad} airport" if known else "airport", tags.get("iata")]
     if feature.layer == "mountain_peak" and tags.get("ele") is not None:
         parts.append(f"{tags['ele']} m")
     return ", ".join(_one_line(part).replace("_", " ") for part in parts if part)
@@ -345,7 +441,10 @@ def _anchor(feature: _Feature) -> Optional[Tuple[float, float]]:
 # --- Mapbox Vector Tile decoding -------------------------------------------
 
 
-def _decode_tile(content: bytes) -> List[_Feature]:
+def _decode_tile(
+    content: bytes, layers: Optional[Container[str]] = None
+) -> List[_Feature]:
+    """Every feature of a tile, or only those on ``layers``."""
     if content.startswith(_GZIP_MAGIC):
         stream = zlib.decompressobj(wbits=31)
         content = stream.decompress(content, _MAX_TILE_BYTES)
@@ -357,11 +456,11 @@ def _decode_tile(content: bytes) -> List[_Feature]:
         feature
         for number, layer in _fields(content)
         if number == 3
-        for feature in _decode_layer(_as_bytes(layer))
+        for feature in _decode_layer(_as_bytes(layer), layers)
     ]
 
 
-def _decode_layer(data: bytes) -> Iterator[_Feature]:
+def _decode_layer(data: bytes, wanted: Optional[Container[str]]) -> Iterator[_Feature]:
     name, extent = "", 4096
     keys: List[str] = []
     values: List[Any] = []
@@ -369,6 +468,8 @@ def _decode_layer(data: bytes) -> Iterator[_Feature]:
     for number, value in _fields(data):
         if number == 1:
             name = _text(value)
+            if wanted is not None and name not in wanted:
+                return
         elif number == 2:
             raw_features.append(_as_bytes(value))
         elif number == 3:
@@ -416,6 +517,12 @@ def _decode_value(data: bytes) -> Any:
 
 def _vertices(geometry: bytes) -> Iterator[Tuple[int, int]]:
     """Every vertex of a feature, in tile units."""
+    for _starts_path, x, y in _path_vertices(geometry):
+        yield x, y
+
+
+def _path_vertices(geometry: bytes) -> Iterator[Tuple[bool, int, int]]:
+    """Every vertex, with whether it starts a new point, line or ring."""
     stream = _varints(geometry)
     x = y = 0
     for command in stream:
@@ -427,7 +534,7 @@ def _vertices(geometry: bytes) -> Iterator[Tuple[int, int]]:
             if dx is None or dy is None:
                 return
             x, y = x + _unzigzag(dx), y + _unzigzag(dy)
-            yield x, y
+            yield operation == 1, x, y
 
 
 def _fields(data: bytes) -> Iterator[Tuple[int, Any]]:
