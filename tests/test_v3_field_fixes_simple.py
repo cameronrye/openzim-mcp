@@ -782,7 +782,7 @@ class TestD52BinaryNotFoundRecovery:
 
     def test_not_found_uses_the_natural_language_recovery_block(self) -> None:
         handler, mock = _handler_with()
-        mock.get_binary_entry.side_effect = Exception(self.BACKEND_HINT)
+        mock.get_binary_entry_data.side_effect = Exception(self.BACKEND_HINT)
         out = handler.handle_zim_query(
             "get pdf easy-to-read-materials", zim_file_path="/zims/test.zim"
         )
@@ -796,7 +796,7 @@ class TestD52BinaryNotFoundRecovery:
 
     def test_invalid_request_uses_the_sibling_shape(self) -> None:
         handler, mock = _handler_with()
-        mock.get_binary_entry.side_effect = OpenZimMcpValidationError(
+        mock.get_binary_entry_data.side_effect = OpenZimMcpValidationError(
             "max_size_bytes must be positive"
         )
         out = handler.handle_zim_query(
@@ -808,7 +808,7 @@ class TestD52BinaryNotFoundRecovery:
 
     def test_archive_level_failure_still_reaches_the_path_envelope(self) -> None:
         handler, mock = _handler_with()
-        mock.get_binary_entry.side_effect = OpenZimMcpArchivePathError(
+        mock.get_binary_entry_data.side_effect = OpenZimMcpArchivePathError(
             "File does not exist: /zims/missing.zim"
         )
         out = _text(

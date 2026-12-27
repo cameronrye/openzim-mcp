@@ -8,8 +8,8 @@ mutually-exclusive branches:
     for view="summary", a TOC tree for view="toc", a flat section
     list for view="structure".
 - Single entry, binary: pass `entry_path` + `binary=True`. Returns
-    raw bytes (image, video, PDF, etc.). `view` is locked to "full"
-    in this branch.
+    PNG, JPEG, GIF or WebP as an image, the rest as base64.
+    `view` is locked to "full".
 - Batch: pass `entry_paths` (up to 50 strings). Returns each entry's
     clean body, first page only; non-full `view` / `content_offset`
     return `invalid_path_combination`.
@@ -32,7 +32,7 @@ PARAMETERS:
                        "summary" (short snippet),
                        "toc" (heading tree),
                        "structure" (flat section list).
-  binary               Default False. Set True to fetch raw bytes
+  binary               Default False. Set True for image/file
                        (single entry only).
   main_page            Default False. Set True for the archive's
                        main page (zero-path fetch).

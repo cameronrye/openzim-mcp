@@ -82,6 +82,14 @@ _QUOTE_NOT = f"[^{_QUOTE_CHARS}]"
 # _QUOTE_OPEN still peels an explicitly single-quoted value cleanly.
 _QUOTE_NOT_APOS = '[^"“”]'
 
+# The name of an image file: a whole word, or a whole quoted name, so brackets,
+# accents and commas inside it are kept.
+_IMAGE_END = r"\.(?:png|jpe?g|gif|webp|svg|avif|bmp|ico|tiff?)(?!\w|\.\w)"
+_IMAGE_NAME = (
+    rf"(?:{_QUOTE_OPEN}{_QUOTE_NOT_APOS}+{_IMAGE_END}"
+    rf"|(?!{_QUOTE_OPEN})[^\s\"“”]+{_IMAGE_END})"
+)
+
 # Search verbs stripped off the front of a query to recover the bare terms.
 # ``search``/``find``/``look`` read as verbs wherever they appear, but
 # ``query`` is overwhelmingly a NOUN mid-sentence ("SQL query optimization",
@@ -482,9 +490,12 @@ def _extract_entry_path_keyworded(query: str, params: Dict[str, Any]) -> None:
 
 def _extract_binary(query: str, params: Dict[str, Any]) -> None:
     quoted_match = safe_regex_search(
-        rf"{_QUOTE_OPEN}({_QUOTE_NOT}+){_QUOTE_OPEN}", query
-    )
-    if quoted_match:
+        rf"[\"“]({_QUOTE_NOT_APOS}+)[\"”]", query
+    ) or safe_regex_search(rf"{_QUOTE_OPEN}({_QUOTE_NOT}+){_QUOTE_OPEN}", query)
+    image_match = safe_regex_search(rf"(?<!\S){_IMAGE_NAME}", query, re.IGNORECASE)
+    if image_match:
+        params["entry_path"] = image_match.group(0).lstrip(_QUOTE_CHARS)
+    elif quoted_match:
         params["entry_path"] = quoted_match.group(1)
     else:
         # "get binary content from I/image.png", "extract pdf I/document.pdf",
@@ -1340,6 +1351,18 @@ class IntentParser:
             9,
         ),
         (r"\b(binary|raw)\s+(content|data)\s+(for|from|of)\b", "binary", 0.9, 9),
+        # An image asked for by its file name: ``show me the picture I/Logo.png``.
+        # Only with the name, so ``show me the picture of Dorian Gray`` is still
+        # a search.
+        (
+            r"^\s*(?:(?:please|can you|could you)\s+)?"
+            r"(?:show|view|display|open|see|get|fetch|retrieve|download)\s+"
+            r"(?:me\s+)?(?:the\s+)?(?:(?:image|picture|photo|file)\s+)?"
+            rf"{_IMAGE_NAME}",
+            "binary",
+            0.95,
+            10,
+        ),
         # Suggestions - moderately specific. The trailing assertion
         # accepts a word boundary (``autocomplete evol``) OR a quote
         # character (``autocomplete "evol"``) so the quoted form
