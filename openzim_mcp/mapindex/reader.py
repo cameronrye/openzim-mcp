@@ -11,6 +11,7 @@ import logging
 import math
 import sqlite3
 import threading
+import weakref
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
@@ -67,6 +68,8 @@ class MapIndex:
         """Use ``open_for`` or ``in_memory``."""
         self._conn = conn
         self._lock = threading.Lock()
+        # Whoever uses it last closes it, which no one of them can know.
+        weakref.finalize(self, conn.close)
         self.feature_count = feature_count
 
     @classmethod
