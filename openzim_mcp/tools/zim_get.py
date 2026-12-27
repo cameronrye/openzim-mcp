@@ -7,7 +7,7 @@ get_article_structure) into one 4-branch entry point.
 ## Branch matrix (defense-in-depth handler validation)
 
   - Single body view: requires `entry_path`. Optional `view`,
-    `max_content_length`, `compact`, `compact_budget`, and —
+    `max_content_length`, `compact`, and —
     `view="full"` only — `content_offset`. Forbidden: `entry_paths`,
     `binary=True`, `main_page=True`, non-zero `content_offset` with
     `view∈{summary,toc,structure}` (those views have no second page).
@@ -47,7 +47,7 @@ this axis. v2.5 revisits the default with adoption telemetry.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, List, Literal, Optional, Union
+from typing import TYPE_CHECKING, Any, List, Literal, Optional
 
 from ..constants import MAX_BATCH_SIZE
 from ..defaults import CONTENT, RATE_LIMIT_COSTS
@@ -114,7 +114,6 @@ def register(server: "OpenZimMcpServer") -> None:
         max_content_length: Optional[int] = None,
         content_offset: int = 0,
         compact: bool = False,
-        compact_budget: Optional[Union[str, int]] = None,
     ) -> Any:
         try:
             # Price/limit on the INTERNAL operation this call will dispatch

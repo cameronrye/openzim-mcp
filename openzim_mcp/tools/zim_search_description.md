@@ -46,7 +46,6 @@ PARAMETERS:
   offset       Pagination offset (default 0); single-archive
                fulltext only. Next page: offset +
                page_info.source_consumed (else returned_count).
-  cursor       Unsupported; page fulltext via `offset`.
 
 RESPONSE:
   fulltext rows carry `path`, `title`, `snippet`; title rows carry

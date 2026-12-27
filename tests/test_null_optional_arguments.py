@@ -23,7 +23,6 @@ _NOT_GIVEN = [
     ("zim_search", "zim_file_path"),
     ("zim_search", "namespace"),
     ("zim_search", "content_type"),
-    ("zim_search", "cursor"),
     ("zim_browse", "cursor"),
     ("zim_links", "cursor"),
     ("zim_health", "zim_file_path"),
