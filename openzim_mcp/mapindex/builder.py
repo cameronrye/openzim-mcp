@@ -8,8 +8,10 @@ pieces are put back together when they are on tiles that touch.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import sqlite3
+import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -53,7 +55,12 @@ _MAX_EMPTY_TILES = 10_000
 # Tiles come in the order of their paths, where column 1000 is followed by
 # 10000 to 10009 and then 1001.
 _OPEN_COLUMNS = 24
+# Where numbers grow a digit longer, neighbours are half a map apart in that
+# order: 10000 comes first, and 9999 last of all.
+_LONG_BEFORE_THE_NEXT = frozenset((10, 100, 1_000, 10_000))
 
+
+_ROW_BYTES = 100
 
 # Only of interest where one stands, and then the tiles are read.
 _STREET_FURNITURE = frozenset(
@@ -64,6 +71,10 @@ _STREET_FURNITURE = frozenset(
 
 class NotAMapError(ValueError):
     """The archive holds no map."""
+
+
+class TooMuchToIndexError(Exception):
+    """The map holds more than its size lets one expect."""
 
 
 @dataclass
@@ -128,6 +139,10 @@ class _Pieces:
             or (south and piece.south >= 1 and south.north <= 0)
         )
 
+    def may_go_on(self) -> bool:
+        """Whether its next tile may still come, long after its last one."""
+        return any(x in _LONG_BEFORE_THE_NEXT for x, _y in self.rows)
+
     def middle(self) -> _Row:
         """The piece half way along, which stands for the whole."""
         at = sorted(self.rows)
@@ -166,13 +181,24 @@ def build_map_index(
 
 
 def fill(
-    conn: sqlite3.Connection, archive: Any, *, progress: Optional[Progress] = None
+    conn: sqlite3.Connection,
+    archive: Any,
+    *,
+    progress: Optional[Progress] = None,
+    most_bytes: float = math.inf,
+    within_s: float = math.inf,
 ) -> int:
-    """Write the index of ``archive`` to an empty database; return its size."""
+    """Write the index of ``archive`` to an empty database; return its size.
+
+    Raises ``TooMuchToIndexError`` past ``most_bytes`` of names or ``within_s``
+    seconds: a small archive can unpack to a map without end.
+    """
     create_schema(conn)
+    size = 0
+    stop_at = time.monotonic() + within_s
     writer = _Writer(conn)
     pieces = _Joiner(writer)
-    for tile, features in _tiles(archive, progress):
+    for tile, features in _tiles(archive, progress, stop_at):
         pieces.at_column(tile.x)
         # A street has a piece for each of its junctions on the tile.
         cut: Dict[Tuple[str, str], _Piece] = {}
@@ -187,19 +213,22 @@ def fill(
             row = _row(tile, feature, label)
             if row is None:
                 continue
+            size += _ROW_BYTES + sum(map(len, row.names)) + sum(map(len, row.tags))
             if feature.layer in CUT_LAYERS:
                 cut[key] = _grown(_Piece(row, 0.5, 0.5, 0.5, 0.5), feature)
             else:
                 writer.add(row)
         for piece in cut.values():
             pieces.add(tile, piece)
+        if size > most_bytes:
+            raise TooMuchToIndexError
     pieces.finish()
     writer.finish(str(archive.uuid))
     return writer.count
 
 
 def _tiles(
-    archive: Any, progress: Optional[Progress]
+    archive: Any, progress: Optional[Progress], stop_at: float
 ) -> Iterator[Tuple[_Tile, List[_Feature]]]:
     """The tiles of the deepest zoom that name something."""
     first, last = _deepest_tiles(archive)
@@ -209,6 +238,8 @@ def _tiles(
     for done, entry_id in enumerate(range(first, last)):
         if progress is not None and done % stride == 0:
             progress(done, total)
+        if time.monotonic() >= stop_at:
+            raise TooMuchToIndexError
         try:
             entry = archive._get_entry_by_id(entry_id)
             if entry.is_redirect or not _TILE_PATH_RE.fullmatch(entry.path):
@@ -423,7 +454,7 @@ class _Joiner:
     def _close(self, key: Tuple[str, str], column: int) -> None:
         still_open = []
         for pieces in self._open.pop(key, []):
-            if pieces.last_column == column:
+            if pieces.last_column == column and not pieces.may_go_on():
                 self._writer.add(pieces.middle())
             else:
                 still_open.append(pieces)

@@ -17,7 +17,7 @@ import pytest
 from libzim.reader import Archive
 
 from openzim_mcp.bundle import holding_stat_token
-from openzim_mcp.mapindex import registry
+from openzim_mcp.mapindex import reader, registry
 from openzim_mcp.mapindex.builder import build_map_index
 from openzim_mcp.mapindex.reader import MapIndex
 from openzim_mcp.mapindex.registry import MapIndexes
@@ -221,3 +221,23 @@ def test_an_index_is_filed_under_the_revision_that_was_read(tmp_path: Path) -> N
         old.get(archive, zim)
         assert old.get(archive, zim, start=False).status == "ready"
     assert old.get(archive, zim, start=False).status == "none"
+
+
+@pytest.mark.parametrize("limit", ["MAX_MEMORY_BYTES", "MAX_BUILD_S"])
+def test_a_small_archive_with_an_endless_map_is_given_up_on(
+    archive: Path, indexes: MapIndexes, monkeypatch: pytest.MonkeyPatch, limit: str
+) -> None:
+    monkeypatch.setattr(reader, limit, 0)
+    if limit == "MAX_BUILD_S":
+        # Time also passes on tiles that name nothing.
+        archive = write_zim(
+            archive.parent / "sea.zim",
+            [
+                (f"tiles/{at}.pbf", at, "application/x-protobuf", b"")
+                for at in ("0/0/0", "14/1/1")
+            ],
+        )
+    assert indexes.get(Archive(archive), archive).status == "too_large"
+    # Whoever runs the server may still build it.
+    build_map_index(str(archive))
+    assert indexes.get(Archive(archive), archive).status == "ready"

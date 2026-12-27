@@ -203,6 +203,16 @@ class TestWhereRoadsMeet:
         assert roads(route) == ["Highway"]
 
 
+def test_a_bend_that_touches_a_road_joins_it() -> None:
+    # The bend is the eastern end of one road and the whole width of the other.
+    town = (
+        Town()
+        .road([(0, 0), (100, 0), (0, 50)], "Bend")
+        .road([(100, -200), (100, 200)], "Straight")
+    )
+    assert roads(town.find((20, 0), (100, 200))) == ["Bend", "Straight"]
+
+
 class TestWhoMayUseIt:
     @pytest.mark.parametrize(
         ("mode", "expected"),
@@ -544,6 +554,65 @@ class TestDamagedTiles:
         for n in range(6):
             town.road([(0, n * 50), (500, n * 50)], f"Road {n}")
         assert town.route((0, 0), (500, 250)) is None
+
+    def test_a_tangle_of_names_is_given_up_on(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        town = Town().road([(n * 10, 0) for n in range(50)])
+        for _ in range(60):
+            line = [at(0, 0), at(490, 0)]
+            tags = {"class": "minor", "name": "Main"}
+            add_line(town.tiles, "transportation_name", line, tags)
+        assert roads(town.find((0, 0), (490, 0))) == ["Main"]
+        monkeypatch.setattr(map_routes, "_MAX_CHECKS", 1_000)
+        assert town.route((0, 0), (490, 0)) is None
+
+    @pytest.mark.parametrize(
+        ("roads", "checks"),
+        [
+            # One road back and forth beside itself.
+            ([[(n % 2 * 90, n * 2) for n in range(200)]], 2_500),
+            # The same across itself, where comparing alone is not too much.
+            ([[(n % 2 * 90, n % 7) for n in range(200)]], 50_000),
+            # Loose ends lying beside each other.
+            ([[(n % 20, n), (n % 20 + 5, n + 0.5)] for n in range(100)], 5_000),
+        ],
+        ids=["pairs", "crossings", "ends"],
+    )
+    def test_a_tangle_is_given_up_on(
+        self, roads: Any, checks: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        town = Town()
+        for road in roads:
+            town.road(road)
+        start, end = roads[0][0], roads[0][-1]
+        assert town.route(start, end) is not None
+        monkeypatch.setattr(map_routes, "_MAX_CHECKS", checks)
+        assert town.route(start, end) is None
+
+    def test_long_roads_are_not_filed_without_end(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Each is on some two hundred squares of the grid, before any comparing.
+        town = Town()
+        for n in range(10):
+            town.road([(0, n * 9), (1_500, 1_400 + n * 9)])
+        monkeypatch.setattr(map_routes, "_crossings", lambda *_args: iter(()))
+        assert town.route((0, 0), (1_500, 1_400)) is not None
+        monkeypatch.setattr(map_routes, "_MAX_CHECKS", 1_000)
+        assert town.route((0, 0), (1_500, 1_400)) is None
+
+    def test_names_are_not_filed_without_end(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        town = Town().road([(0, 0), (490, 0)])
+        for _ in range(60):
+            line = [at(0, 400), at(490, 400)]
+            tags = {"class": "minor", "name": "Main"}
+            add_line(town.tiles, "transportation_name", line, tags)
+        assert town.route((0, 0), (490, 0)) is not None
+        monkeypatch.setattr(map_routes, "_MAX_CHECKS", 200)
+        assert town.route((0, 0), (490, 0)) is None
 
 
 class TestReadingTheQuestion:

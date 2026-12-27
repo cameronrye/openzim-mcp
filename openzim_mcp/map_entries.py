@@ -48,6 +48,11 @@ _TILE_PATH_RE = re.compile(r"tiles/\d{1,2}/\d{1,9}/\d{1,9}\.pbf")
 _MAX_TILE_BYTES = 16_000_000
 _GZIP_MAGIC = b"\x1f\x8b"
 _MAX_NAME_CHARS = 200
+_MAX_TEXT_BYTES = 4 * _MAX_NAME_CHARS
+# Far more than a tile holds: 21,600 features and 77,000 tags on the fullest of
+# eight maps. An empty feature takes two bytes of a tile and 260 of memory.
+_MAX_FEATURES = 200_000
+_MAX_TAGS = 1_000_000
 
 # What decoding a damaged tile can raise.
 TILE_ERRORS = (ValueError, IndexError, OverflowError, struct.error, zlib.error)
@@ -468,12 +473,17 @@ def _decode_tile(
             raise ValueError("tile decompresses past the size cap")
     if len(content) > _MAX_TILE_BYTES:
         raise ValueError("tile is past the size cap")
-    return [
-        feature
-        for number, layer in _fields(content)
-        if number == 3
-        for feature in _decode_layer(_as_bytes(layer), layers)
-    ]
+    features: List[_Feature] = []
+    tags = 0
+    for number, layer in _fields(content):
+        if number != 3:
+            continue
+        for feature in _decode_layer(_as_bytes(layer), layers):
+            features.append(feature)
+            tags += len(feature.tags)
+            if len(features) > _MAX_FEATURES or tags > _MAX_TAGS:
+                raise ValueError("tile holds too much")
+    return features
 
 
 def _decode_layer(data: bytes, wanted: Optional[Container[str]]) -> Iterator[_Feature]:
@@ -494,6 +504,8 @@ def _decode_layer(data: bytes, wanted: Optional[Container[str]]) -> Iterator[_Fe
             values.append(_decode_value(_as_bytes(value)))
         elif number == 5:
             extent = _as_int(value)
+        if max(len(raw_features), len(keys), len(values)) > _MAX_FEATURES:
+            raise ValueError("tile layer holds too much")
     if extent < 1:
         raise ValueError("tile layer has no extent")
     for raw in raw_features:
@@ -632,4 +644,5 @@ def _as_int(value: Any) -> int:
 
 
 def _text(value: Any) -> str:
-    return _as_bytes(value).decode("utf-8", errors="replace")
+    # One long text may stand on every feature of a tile.
+    return _as_bytes(value)[:_MAX_TEXT_BYTES].decode("utf-8", errors="replace")

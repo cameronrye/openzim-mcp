@@ -11,19 +11,24 @@ from __future__ import annotations
 import gzip
 import random
 import re
+import time
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
 import pytest
 
+from openzim_mcp import map_entries
 from openzim_mcp.map_entries import render_map_entry
 from openzim_mcp.simple_tools import SimpleToolsHandler
+from openzim_mcp.zim import maps
 from openzim_mcp.zim_operations import ZimOperations
 from tests._map_archive_helpers import (
     LINE,
     POINT,
     POLYGON,
     TILE_MIME,
+    _field,
+    _uint,
     disambiguation_page,
     layer,
     pixel,
@@ -458,3 +463,92 @@ class TestPlaceLookupWithoutFullTextIndex:
 
 def _ask(ops: ZimOperations, zim: Path, query: str, options: Dict[str, Any]) -> str:
     return str(SimpleToolsHandler(ops).handle_zim_query(query, str(zim), options))
+
+
+class TestTilesMadeToBeSlow:
+    """An archive may come from anyone. A few KB must not cost minutes or GB."""
+
+    @staticmethod
+    def _tile(features: int, name: bytes) -> bytes:
+        """Many small places that share one name."""
+        geometry = _field(4, bytes([9, 2, 2]))
+        place = _field(2, _field(2, bytes(2)) + _uint(3, POINT) + geometry)
+        body = _field(1, b"poi") + place * features + _field(3, b"name")
+        return _field(3, body + _field(4, _field(1, name)) + _uint(5, 4096))
+
+    @staticmethod
+    def _read(tile: bytes) -> str:
+        text = render_map_entry("tiles/14/1/1.pbf", TILE_MIME, tile, lambda _p: False)
+        assert text is not None
+        return text
+
+    def test_one_huge_name_on_many_places(self) -> None:
+        tile = self._tile(4_000, b"a b " * 500_000)
+        started = time.process_time()
+        assert "a b a b" in self._read(tile)
+        # Read through once for each place, it would take over half a minute.
+        assert time.process_time() - started < 5
+
+    def test_a_long_name_is_still_cut_to_its_first_letters(self) -> None:
+        name = chr(0x1F5FA) * 300
+        assert f"- {name[:200]} " in self._read(self._tile(1, name.encode()))
+
+    @pytest.mark.parametrize("limit", ["_MAX_FEATURES", "_MAX_TAGS"])
+    def test_more_than_any_real_tile_holds_is_not_read(
+        self, limit: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Thirty on each of two layers.
+        tile = self._tile(30, b"Shop") * 2
+        monkeypatch.setattr(map_entries, limit, 60)
+        assert "Shop" in self._read(tile)
+        monkeypatch.setattr(map_entries, limit, 59)
+        assert "Shop" not in self._read(tile)
+
+    def test_a_table_no_feature_uses_is_not_kept(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(map_entries, "_MAX_FEATURES", 50)
+        shop = self._tile(1, b"Shop")
+        unused = b"".join(_field(3, b"k%d" % n) for n in range(51))
+        padding = _field(3, _field(1, b"poi") + unused + _uint(5, 4096))
+        assert "Shop" in self._read(shop)
+        assert "Shop" not in self._read(shop + padding)
+
+
+def test_a_map_description_with_an_endless_number_is_passed_over(
+    tmp_path: Path,
+) -> None:
+    config = '{"boundingBox": [[1' + "0" * 400 + ", 1], [2, 2]]}"
+    path = write_zim(
+        tmp_path / "odd.zim", [("content/config.json", "c", "application/json", config)]
+    )
+    ops = make_zim_ops(str(tmp_path))
+    assert ops.answer_map_question(str(path), "where is Valletta") is None
+
+
+def test_a_page_of_endless_places_is_not_looked_up_one_by_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    places = [(f"Newtown {n}", 46.0 + n / 1_000, 15.0) for n in range(1_000)]
+    page = disambiguation_page("Newtown", places)
+    path = write_zim(
+        tmp_path / "maps_en_new.zim",
+        [
+            ("search/Newtown (disambiguation)", "Newtown", "text/html", page),
+            ("tiles/0/0/0.pbf", "0", TILE_MIME, b""),
+        ],
+    )
+    looked_up = []
+    real = maps._on_its_label
+
+    def counted(archive: Any, place: Any, name: str) -> Any:
+        looked_up.append(place)
+        return real(archive, place, name)
+
+    monkeypatch.setattr(maps, "_on_its_label", counted)
+    answer = make_zim_ops(str(tmp_path)).answer_map_question(
+        str(path), "where is Newtown"
+    )
+    assert answer is not None
+    assert "46.00000, 15.00000" in answer
+    assert len(looked_up) <= 100

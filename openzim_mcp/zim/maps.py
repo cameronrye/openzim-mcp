@@ -75,6 +75,8 @@ _MAX_LABEL_TILES = 2_048
 # About two seconds of reading.
 _MAX_LABEL_BYTES = 12_000_000
 _MAX_PLACES = 10
+# A page for a name lists the places that share it; published ones, two.
+_MAX_ON_PAGE = 100
 # How far from a town's label its streets may be, and the longest name to look
 # for a town at the end of.
 _IN_TOWN_M = 15_000
@@ -118,7 +120,13 @@ def _map_bounds(archive: Archive) -> Optional[_Bounds]:
                 for number in (part if isinstance(part, list) else [part])
             ]
             west, south, east, north = numbers
-        except (RuntimeError, ValueError, TypeError, AttributeError) as e:
+        except (
+            RuntimeError,
+            ValueError,
+            TypeError,
+            AttributeError,
+            OverflowError,
+        ) as e:
             logger.debug("unreadable map description %s: %s", path, e)
             continue
         if not (-90 <= south < north <= 90 and abs(west) <= 180 and abs(east) <= 180):
@@ -220,7 +228,7 @@ def _place_pages(archive: Archive, name: str) -> List[NamedPlace]:
             NamedPlace(place.label, place.kind, float(place.lat), float(place.lon))
             for place in place_positions(bytes(entry.get_item().content))
         ]
-    places = [_on_its_label(archive, place, name) for place in found]
+    places = [_on_its_label(archive, place, name) for place in found[:_MAX_ON_PAGE]]
     places.sort(key=lambda place: place.kind not in TOWN_CLASSES)
     return distinct_places(places)
 
@@ -412,7 +420,8 @@ def _matches_near(
         place.lon,
         question.what,
         _reader(archive),
-        enough=most,
+        # The place itself is among what is near it, and is left out below.
+        enough=most + 1,
         too_few=1 if question.ask == "in" else None,
         look_further=_further(lookup),
     )

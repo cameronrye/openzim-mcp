@@ -22,8 +22,9 @@ import heapq
 import logging
 import math
 import threading
+from bisect import bisect_right
 from collections import Counter, OrderedDict, defaultdict
-from itertools import count
+from itertools import count, islice
 from typing import (
     Any,
     Callable,
@@ -106,6 +107,9 @@ _COARSE_ZOOM, _COARSER_ZOOM = 11, 9
 _COARSER_FROM_M = 150_000.0
 # About the roads of a small country.
 _MAX_SEGMENTS = 1_500_000
+# Comparing roads with each other. Amsterdam to Utrecht takes a million.
+_MAX_CHECKS = 20_000_000
+_CROSSING_CHECKS = 10
 _MAX_GAP_M = 5_000.0
 # The nearest road may be a drive that joins nothing. The next one is taken when
 # it is at most this much further: as (times the distance, plus metres).
@@ -331,7 +335,8 @@ class _Roads:
         self._pieces: List[_Segment] = []
         segments: List[_Segment] = []
         for tile in tiles:
-            segments += self._segments(tile)
+            room = _MAX_SEGMENTS + 1 - len(segments)
+            segments += islice(self._segments(tile), room)
             if len(segments) > _MAX_SEGMENTS:
                 raise _TooManyRoads
         self._connect(segments)
@@ -619,6 +624,18 @@ def _length(a: _Spot, b: _Spot) -> float:
     return math.dist(a, b) * _unit_metres((a[1] + b[1]) / 2)
 
 
+class _Checks:
+    """Count comparisons, and stop when a tile was made to need too many."""
+
+    def __init__(self) -> None:
+        self._left = _MAX_CHECKS
+
+    def spend(self, count: int) -> None:
+        self._left -= count
+        if self._left < 0:
+            raise _TooManyRoads
+
+
 def _junctions(
     segments: List[_Segment],
 ) -> Tuple[Dict[int, List[_Spot]], List[_Segment]]:
@@ -636,6 +653,7 @@ def _junctions(
     }
     cuts: Dict[int, List[_Spot]] = defaultdict(list)
     joints: List[_Segment] = []
+    checks = _Checks()
     # One grid for each size of tile, so that no segment spans many cells.
     for zoom in {segment.zoom for segment in segments}:
         scale = 2 ** (_MAX_ZOOM - zoom)
@@ -653,7 +671,9 @@ def _junctions(
             west, east = sorted((segment.a[0], segment.b[0]))
             north, south = sorted((segment.a[1], segment.b[1]))
             for at in _cells(segment.a, segment.b, reach, cell):
-                for spot in ends.get(at, ()):
+                nearby = ends.get(at, ())
+                checks.spend(1 + len(nearby))
+                for spot in nearby:
                     # Most of a cell is nowhere near the segment.
                     if not (
                         west - reach <= spot[0] <= east + reach
@@ -668,7 +688,7 @@ def _junctions(
                     else:
                         joints.append(joint)
         for at, numbers in roads.items():
-            for one, other, spot in _crossings(segments, numbers):
+            for one, other, spot in _crossings(segments, numbers, checks):
                 # The one cell that holds the crossing counts it.
                 if (spot[0] // cell, spot[1] // cell) == at:
                     cuts[one].append(spot)
@@ -703,7 +723,7 @@ def _meet_at_end(
 
 
 def _crossings(
-    segments: List[_Segment], numbers: List[int]
+    segments: List[_Segment], numbers: List[int], checks: _Checks
 ) -> Iterator[Tuple[int, int, _Spot]]:
     """Each two of some segments that cross at one level, and where."""
     boxed = []
@@ -715,9 +735,10 @@ def _crossings(
     boxed.sort()
     for at, (_west, east, north, south, number) in enumerate(boxed):
         one = segments[number]
-        for low, _east, top, bottom, second in boxed[at + 1 :]:
-            if low > east:
-                break
+        # Those further on start east of where this one ends.
+        until = bisect_right(boxed, (east, math.inf), at + 1)
+        checks.spend(until - at)
+        for _low, _east, top, bottom, second in boxed[at + 1 : until]:
             if top > south or bottom < north:
                 continue
             other = segments[second]
@@ -727,6 +748,7 @@ def _crossings(
                 continue
             spot = _crossing(one, other)
             if spot:
+                checks.spend(_CROSSING_CHECKS)
                 yield number, second, spot
 
 
@@ -931,6 +953,7 @@ class _Names:
     def __init__(self, read: ReadTile) -> None:
         self._read = read
         self._tiles: Dict[_Tile, Dict[_Spot, List[_NameLine]]] = {}
+        self._checks = _Checks()
 
     def along(self, segment: _Segment, a: _Spot, b: _Spot) -> Tuple[str, str]:
         """The name and number drawn along the road from ``a`` to ``b``."""
@@ -959,7 +982,9 @@ class _Names:
         reach = _NAME_UNITS * 2 ** (_MAX_ZOOM - segment.zoom)
         found: Optional[_NameLine] = None
         for at in _cells(middle, middle, reach, cell):
-            for line in self._tiles[tile].get(at, ()):
+            lines = self._tiles[tile].get(at, ())
+            self._checks.spend(len(lines))
+            for line in lines:
                 _on, gap = _along(segment._replace(a=line.a, b=line.b), middle)
                 if gap < reach and kind in ("", line.kind) and _is_beside(a, b, line):
                     reach, found = gap, line
@@ -976,6 +1001,7 @@ class _Names:
                 for a, b in _lines_on(tile, feature):
                     line = _NameLine(a, b, str(tags.get("class")), name, number)
                     for at in _cells(a, b, 0, cell):
+                        self._checks.spend(1)
                         grid[at].append(line)
         return dict(grid)
 

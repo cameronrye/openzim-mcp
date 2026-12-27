@@ -214,7 +214,7 @@ def _route_ends(first: str, words: List[str], mode: str) -> Optional[MapQuestion
 def _far_question(words: List[str], low: List[str]) -> Optional[MapQuestion]:
     """ "how far is A from B", "distance from A to B", "distance between A and B"."""
     start = low.index("distance") + 1 if "distance" in low[:4] else 2
-    while start < len(low) and low[start] in ("is", "it"):
+    while start < len(low) and low[start] in ("away", "is", "it", "to"):
         start += 1
     if start == len(low):
         return None

@@ -634,8 +634,11 @@ class _ContentMixin:
             mime = item.mimetype or ""
             if not mime.startswith(_TEXT_MIME_PREFIX):
                 return f"(Unsupported content type: {mime})"
-            map_text = render_map_entry(
-                getattr(entry, "path", "") or "", mime, bytes(item.content)
+            path = getattr(entry, "path", "") or ""
+            map_text = (
+                render_map_entry(path, mime, bytes(item.content))
+                if may_be_map_entry(path, mime)
+                else None
             )
             if map_text is not None:
                 content = map_text

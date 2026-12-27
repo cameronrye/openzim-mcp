@@ -303,6 +303,28 @@ class TestOrder:
         assert index.town_near(60.4, 10.0) == ""
 
 
+@pytest.mark.parametrize("column", [10, 100, 1_000, 10_000])
+def test_a_street_is_whole_where_tile_numbers_grow_longer(
+    tmp_path: Path, column: int
+) -> None:
+    # Tiles come in the order of their names, where 9999 is long after 10000.
+    edge = column / 2**14 * 360 - 180
+    tiles: Dict[Any, Any] = {}
+    add_line(
+        tiles,
+        "transportation_name",
+        [(21.5, edge - 0.03), (21.5, edge + 0.03)],
+        {"name": "Coast Road", "class": "minor"},
+    )
+    # Enough columns between the two for the street to be thought ended.
+    for n in range(60):
+        _add(tiles, "place", (21.5, edge + 0.1 + n / 40), {"name": "x", "class": "h"})
+    for n in range(60):
+        _add(tiles, "place", (21.5, edge - 2 + n / 40), {"name": "x", "class": "h"})
+    path = write_zim(tmp_path / "map.zim", tile_rows(tiles))
+    assert len(MapIndex.in_memory(Archive(str(path))).named("Coast Road")) == 1
+
+
 class TestBuiltFile:
     def test_a_built_file_answers_like_an_index_in_memory(
         self, map_zim: Path, index: MapIndex, tmp_path: Path
@@ -356,6 +378,52 @@ class TestBuiltFile:
         assert index.named("cordina caffe") == []
         index.close()
 
+    @pytest.mark.parametrize("count", ["9" * 5_000, "many", "-1", ""])
+    def test_a_file_with_an_absurd_count_is_refused(
+        self, tmp_path: Path, count: str
+    ) -> None:
+        archive = write_zim(tmp_path / "map.zim", _map_rows())
+        build_map_index(str(archive))
+        with sqlite3.connect(map_index_path_for(archive)) as conn:
+            conn.execute("UPDATE meta SET value=? WHERE key='feature_count'", [count])
+        conn.close()
+        uuid = str(Archive(archive).uuid)
+        assert MapIndex.open_for(archive, live_archive_uuid=uuid) is None
+
+    @pytest.mark.parametrize(
+        ("column", "value"),
+        [
+            ("label", b"Cordina"),
+            ("kind", b"cafe"),
+            ("layer", None),
+            ("lat", "north"),
+            ("lat", float("inf")),
+            ("lon", 1e9),
+            ("rank", "first"),
+        ],
+    )
+    def test_a_row_that_makes_no_sense_is_left_out(
+        self, tmp_path: Path, column: str, value: Any
+    ) -> None:
+        archive = write_zim(tmp_path / "map.zim", _map_rows())
+        build_map_index(str(archive))
+        with sqlite3.connect(map_index_path_for(archive)) as conn:
+            conn.execute("CREATE TABLE loose AS SELECT * FROM features")
+            conn.execute("DROP TABLE features")
+            conn.execute("ALTER TABLE loose RENAME TO features")
+            conn.execute(
+                f"UPDATE features SET {column} = ? WHERE label LIKE '%Cordina'",
+                [value],
+            )
+        conn.close()
+        index = MapIndex.open_for(archive, live_archive_uuid=str(Archive(archive).uuid))
+        assert index is not None
+        assert index.named("cordina") == []
+        cafes = _labels(index.nearest(*TOWN, _wanted("cafes"), limit=9))
+        assert "Valletta" in cafes
+        assert not [label for label in cafes if "Cordina" in str(label)]
+        index.close()
+
     def test_an_existing_file_is_kept_unless_told_otherwise(
         self, tmp_path: Path
     ) -> None:
@@ -372,13 +440,15 @@ class TestBuiltFile:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         archive = write_zim(tmp_path / "map.zim", _map_rows())
+        # Writing an archive leaves files of its own behind on Windows.
+        before = sorted(tmp_path.iterdir())
 
         def stop(*_args: Any) -> None:
             raise KeyboardInterrupt
 
         with pytest.raises(KeyboardInterrupt):
             build_map_index(str(archive), progress=stop)
-        assert [p.name for p in tmp_path.iterdir()] == ["map.zim"]
+        assert sorted(tmp_path.iterdir()) == before
 
     def test_progress_ends_at_the_total(self, map_zim: Path, tmp_path: Path) -> None:
         seen: List[Tuple[int, int]] = []
@@ -393,6 +463,7 @@ class TestBuiltFile:
         archive = write_zim(
             tmp_path / "book.zim", [("index.html", "Book", "text/html", "<p>x</p>")]
         )
+        before = sorted(tmp_path.iterdir())
         with pytest.raises(ValueError, match="not a map"):
             build_map_index(str(archive))
-        assert [p.name for p in tmp_path.iterdir()] == ["book.zim"]
+        assert sorted(tmp_path.iterdir()) == before

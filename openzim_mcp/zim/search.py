@@ -1397,14 +1397,37 @@ class _SearchMixin:
             suggestions = titles["_meta"].get("suggestions")
             if on_map.found:
                 pages = [p for p in pages if p.get("match_type") != "typo_corrected"]
+        # A title search has no second page. Past its limit the towns come from
+        # the map like everything else.
+        capped = not pages_done and window >= _UNPAGED_LIMIT_CAP
         # The page of a town stands for its label.
         have_pages = {fold_name(page["title"]) for page in pages}
-        named = [
-            item
-            for item in on_map.found
-            if item.layer != "place"
-            or have_pages.isdisjoint(map(fold_name, item.label.split(" / ")))
-        ]
+
+        def without_pages(matches: MapMatches) -> List[Any]:
+            return [
+                item
+                for item in matches.found
+                if item.layer != "place"
+                or have_pages.isdisjoint(map(fold_name, item.label.split(" / ")))
+            ]
+
+        named = without_pages(on_map)
+        # What was left out may have taken the place of others.
+        while (
+            not on_map.complete
+            and len(named) < len(on_map.found)
+            and len(pages) + len(named) <= window
+        ):
+            more = self._search_the_map(
+                archive,
+                validated_path,
+                query,
+                most=2 * len(on_map.found),
+                start_index=False,
+            )
+            if more is None or len(more.found) <= len(on_map.found):
+                break
+            on_map, named = more, without_pages(more)
         rows = [
             self._search_result_row(
                 archive,
@@ -1417,7 +1440,7 @@ class _SearchMixin:
             )
             for rank, page in enumerate(pages[offset:window], start=offset + 1)
         ]
-        if pages_done:
+        if pages_done or capped:
             first = max(0, offset - len(pages))
             rows += [
                 self._map_row(archive, validated_path, item, on_map.origin)
@@ -1433,7 +1456,7 @@ class _SearchMixin:
         next_cursor: Optional[str] = None
         if not done or not on_map.complete:
             page_info["total_is_lower_bound"] = True
-        if not done and rows:
+        if rows and not done and (total > window or not capped):
             page_info["next_offset"] = window
             next_cursor = self._search_page_cursor(
                 query, limit=limit, last_index=window, validated_path=validated_path

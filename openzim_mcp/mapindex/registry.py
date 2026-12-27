@@ -17,6 +17,7 @@ from typing import Any, Literal, NamedTuple, Optional, Tuple
 from openzim_mcp.bundle import open_archive_token
 from openzim_mcp.timeout_utils import _DaemonExecutor
 
+from .builder import TooMuchToIndexError
 from .reader import MapIndex
 
 logger = logging.getLogger(__name__)
@@ -72,6 +73,8 @@ class MapIndexes:
         if not build.done():
             return IndexState(None, "building")
         error = build.exception()
+        if isinstance(error, TooMuchToIndexError):
+            return IndexState(None, "too_large")
         if error is not None:  # Whatever went wrong, the tiles still answer.
             logger.warning("map index of %s could not be made: %r", key[0], error)
             return IndexState(None, "none")

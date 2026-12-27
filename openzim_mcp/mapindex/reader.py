@@ -26,6 +26,10 @@ logger = logging.getLogger(__name__)
 _MAX_FOUND = 200
 _MAX_WORDS = 12
 _MAX_WORD_CHARS = 100
+# What an index made while answering may take. The largest map that gets one
+# names some 100 MB of things, and is read in 20 seconds.
+MAX_MEMORY_BYTES = 500_000_000
+MAX_BUILD_S = 600.0
 # How far to look, a step at a time; past the last, all of the map.
 _REACHES_M = (10_000.0, 40_000.0, 160_000.0, 640_000.0)
 _METRES_PER_DEGREE = 111_195.0
@@ -85,7 +89,7 @@ class MapIndex:
         if (
             meta.get("schema_version") != str(SCHEMA_VERSION)
             or meta.get("archive_uuid") != live_archive_uuid
-            or not count.isdecimal()
+            or not (count.isdecimal() and len(count) < 16)
         ):
             conn.close()
             return None
@@ -93,10 +97,16 @@ class MapIndex:
 
     @classmethod
     def in_memory(cls, archive: Any) -> "MapIndex":
-        """Read the whole map now. Takes seconds on a small country."""
+        """Read the whole map now. Takes seconds on a small country.
+
+        Raises ``TooMuchToIndexError`` for one that would never end.
+        """
         conn = sqlite3.connect(":memory:", check_same_thread=False)
         try:
-            return cls(conn, fill(conn, archive))
+            count = fill(
+                conn, archive, most_bytes=MAX_MEMORY_BYTES, within_s=MAX_BUILD_S
+            )
+            return cls(conn, count)
         except BaseException:
             conn.close()
             raise
@@ -125,14 +135,15 @@ class MapIndex:
             _with_words(words, unfinished=False),
             _with_words(words, unfinished=True),
         ):
-            rows = self._rows(
-                f"SELECT {_COLUMNS} FROM features f WHERE f.id IN ({ids}) "  # nosec B608
+            found = self._features(
+                f"SELECT f.id, {_COLUMNS} FROM features f "  # nosec B608
+                f"WHERE f.id IN ({ids}) "
                 "ORDER BY f.layer != 'place', f.rank IS NULL, f.rank, "
                 "length(f.label), f.id LIMIT ?",
                 [*values, limit],
             )
-            if rows:
-                return [IndexedFeature(*row) for row in rows]
+            if found:
+                return [feature for _id, feature in found]
         return []
 
     def nearest(
@@ -178,7 +189,7 @@ class MapIndex:
             return [
                 tag
                 for kind, tag in self._rows("SELECT kind, tag FROM kinds", [])
-                if wanted.is_listed_as(kind)
+                if isinstance(kind, str) and wanted.is_listed_as(kind)
             ]
         names = [*wanted.tags, *(f"@{layer}" for layer in wanted.layers)]
         return self._tag_ids(names or [f"@{layer}" for layer in _LANDMARK_LAYERS])
@@ -208,22 +219,22 @@ class MapIndex:
             features: Dict[int, IndexedFeature] = {}
             for tag in tags:
                 box, values = _box("t", origin, reach, TAG_UNITS)
-                for id_, *row in self._rows(
+                for id_, feature in self._features(
                     f"SELECT f.id, {_COLUMNS} FROM tags t "  # nosec B608
                     f"JOIN features f ON f.id = t.id WHERE t.tag = ? AND {box}",
                     [tag, *values],
                 ):
-                    feature = IndexedFeature(*row)
                     if is_wanted(feature):
                         features[id_] = feature
             if named[0]:
                 box, values = _box("f", origin, reach)
-                for id_, *row in self._rows(
-                    f"SELECT f.id, {_COLUMNS} FROM features f "  # nosec B608
-                    f"WHERE f.id IN ({named[0]}) AND {box}",
-                    [*named[1], *values],
-                ):
-                    features[id_] = IndexedFeature(*row)
+                features.update(
+                    self._features(
+                        f"SELECT f.id, {_COLUMNS} FROM features f "  # nosec B608
+                        f"WHERE f.id IN ({named[0]}) AND {box}",
+                        [*named[1], *values],
+                    )
+                )
             found = [
                 (distance, feature)
                 for feature in features.values()
@@ -234,6 +245,17 @@ class MapIndex:
         found.sort(key=lambda pair: (pair[0], pair[1].label))
         return [feature for _distance, feature in found[:limit]]
 
+    def _features(
+        self, sql: str, values: Sequence[Any]
+    ) -> List[Tuple[int, IndexedFeature]]:
+        """Features by id, without any that a damaged file makes no sense of."""
+        found = []
+        for id_, *row in self._rows(sql, values):
+            feature = IndexedFeature(*row)
+            if _makes_sense(feature):
+                found.append((id_, feature))
+        return found
+
     def _rows(self, sql: str, values: Sequence[Any]) -> List[Tuple[Any, ...]]:
         try:
             with self._lock:
@@ -241,6 +263,20 @@ class MapIndex:
         except sqlite3.Error as e:
             logger.warning("map index could not be read: %s", e)
             return []
+
+
+def _makes_sense(feature: IndexedFeature) -> bool:
+    label, kind, layer, lat, lon, rank = feature
+    return (
+        isinstance(label, str)
+        and isinstance(kind, str)
+        and isinstance(layer, str)
+        and isinstance(lat, (int, float))
+        and isinstance(lon, (int, float))
+        and -90 <= lat <= 90
+        and -180 <= lon <= 180
+        and (rank is None or isinstance(rank, (int, float)))
+    )
 
 
 def _with_words(words: Sequence[str], *, unfinished: bool) -> Tuple[str, List[Any]]:

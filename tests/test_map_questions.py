@@ -289,6 +289,18 @@ class TestReadingTheQuestion:
             ),
             ("how far from Mdina to Sliema", MapQuestion("far", "Mdina", "Sliema")),
             (
+                "how far is it to Mdina from Valletta?",
+                MapQuestion("far", "Valletta", "Mdina"),
+            ),
+            (
+                "distance to Mdina from Valletta",
+                MapQuestion("far", "Valletta", "Mdina"),
+            ),
+            (
+                "how far away is Mdina from Valletta",
+                MapQuestion("far", "Valletta", "Mdina"),
+            ),
+            (
                 "distance between Mdina and Sliema",
                 MapQuestion("far", "Mdina", "Sliema"),
             ),

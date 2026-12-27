@@ -44,6 +44,23 @@ def titles(found: Any) -> List[str]:
     return [row["title"] for row in found["results"]]
 
 
+def every_page(path: Path, query: str, limit: int) -> List[Any]:
+    """Titles and snippets from the first page to the last, none of them twice."""
+    ops = make_zim_ops(str(path.parent))
+    seen: List[Any] = []
+    offset = 0
+    while True:
+        page = ops.search_zim_file_data(str(path), query, limit=limit, offset=offset)
+        seen += [(row["title"], row["snippet"]) for row in page["results"]]
+        if page["done"] or "next_offset" not in page["page_info"]:
+            break
+        # Only the last page may be short.
+        assert len(page["results"]) == limit
+        offset = page["page_info"]["next_offset"]
+    assert len(seen) == len(set(seen))
+    return seen
+
+
 class TestByName:
     def test_a_shop_is_found_with_its_position(
         self, ops: ZimOperations, map_zim: Path
@@ -215,6 +232,56 @@ class TestPagesAndPlacesTogether:
                 assert page["page_info"]["next_offset"] == len(seen)
             assert seen == [row["snippet"] for row in whole["results"]]
 
+    @pytest.mark.parametrize("limit", [1, 2, 3, 5, 20])
+    def test_villages_that_share_a_page_do_not_hide_the_shops(
+        self, tmp_path: Path, limit: int
+    ) -> None:
+        layers = {
+            "place": [
+                (46.5 - n / 10, 15.0, {"name": "Xanadu", "class": "village"})
+                for n in range(4)
+            ],
+            "poi": [
+                (46.6 + n / 1_000, 15.0, {"name": "Xanadu", "class": "cafe"})
+                for n in range(8)
+            ],
+        }
+        page = place_page("Xanadu", 46.5, 15.0)
+        path = write_zim(
+            tmp_path / "maps_en_x.zim",
+            [
+                ("search/Xanadu", "Xanadu", "text/html", page),
+                *point_tiles(layers, 14),
+                ("tiles/0/0/0.pbf", "0", TILE_MIME, b""),
+            ],
+        )
+        assert len(every_page(path, "Xanadu", limit)) == 1 + 8
+
+    @pytest.mark.parametrize("limit", [10, 15, 50])
+    def test_more_town_pages_than_a_title_search_gives(
+        self, tmp_path: Path, limit: int
+    ) -> None:
+        towns = {f"Newtown {n:02}": 46.0 + n / 100 for n in range(60)}
+        layers = {
+            "place": [
+                (lat, 15.0, {"name": name, "class": "town"})
+                for name, lat in towns.items()
+            ],
+            "poi": [
+                (46.5 + n / 1_000, 15.2, {"name": f"Newtown Cafe {n}", "class": "cafe"})
+                for n in range(5)
+            ],
+        }
+        rows: List[Any] = [
+            (f"search/{name}", name, "text/html", place_page(name, lat, 15.0))
+            for name, lat in towns.items()
+        ]
+        rows += [*point_tiles(layers, 14), ("tiles/0/0/0.pbf", "0", TILE_MIME, b"")]
+        path = write_zim(tmp_path / "maps_en_new.zim", rows)
+        found = every_page(path, "Newtown", limit)
+        assert len(found) == 60 + 5
+        assert {title for title, _snippet in found} >= {*towns, "Newtown Cafe 4"}
+
     @pytest.mark.parametrize("indexed", [True, False])
     @pytest.mark.parametrize("name", ["Ashto", "Birch"])
     def test_town_pages_are_paged_too(
@@ -304,6 +371,30 @@ class TestAMapWithoutAnIndex:
         # There may be more further out.
         assert found["page_info"]["total_is_lower_bound"] is True
         assert "build map-index" in found["_meta"]["hint"]
+
+    def test_the_town_itself_does_not_end_the_list(self, tmp_path: Path) -> None:
+        # Two cafes in the town, and three a few kilometres out.
+        cafes = [46.501, 46.502, 46.53, 46.531, 46.532]
+        layers = {
+            "place": [(46.5, 15.0, {"name": "Northam", "class": "town"})],
+            "poi": [
+                (lat, 15.0, {"name": f"Cafe {lat}", "class": "cafe"}) for lat in cafes
+            ],
+        }
+        path = write_zim(
+            tmp_path / "maps_en_n.zim",
+            [
+                (
+                    "search/Northam",
+                    "Northam",
+                    "text/html",
+                    place_page("Northam", 46.5, 15.0),
+                ),
+                *point_tiles(layers, 14),
+                ("tiles/0/0/0.pbf", "0", TILE_MIME, b""),
+            ],
+        )
+        assert len(every_page(path, "what is near Northam", 2)) == 5
 
     def test_a_built_index_is_used(self, tmp_path: Path) -> None:
         zim = write_zim(tmp_path / "map.zim", map_rows())
