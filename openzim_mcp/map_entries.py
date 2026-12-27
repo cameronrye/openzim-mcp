@@ -254,6 +254,12 @@ def tile_pointer(lat: float, lon: float, has_entry: HasEntry) -> str:
     return f"Map tile: `{tiles[0].path}`{wider}"
 
 
+def tile_path(lat: float, lon: float, has_entry: HasEntry) -> str:
+    """The closest tile the archive holds of a position, or nothing."""
+    tiles = _tiles_at(lat, lon, has_entry)
+    return tiles[0].path if tiles else ""
+
+
 def _tiles_at(lat: float, lon: float, has_entry: HasEntry) -> List[_Tile]:
     """The closest tile the archive holds here, then a wider one."""
     if not (-85 < lat < 85 and -180 <= lon <= 180):

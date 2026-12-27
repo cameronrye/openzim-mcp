@@ -13,7 +13,17 @@ import logging
 import math
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, List, NamedTuple, Optional, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+    Union,
+)
 
 from libzim.reader import Archive  # type: ignore[import-untyped]
 
@@ -24,16 +34,24 @@ from openzim_mcp.map_entries import (
     _tiles_above,
     place_positions,
     render_map_entry,
+    tile_path,
     tile_pointer,
 )
 from openzim_mcp.map_questions import (
+    _STREET_LAYER,
     TOWN_CLASSES,
+    LookFurther,
     MapQuestion,
     NamedPlace,
+    Nearby,
+    _wanted,
     _Wanted,
     distinct_places,
     fold_name,
+    how_far,
+    is_kind,
     metres_between,
+    nearest_features,
     parse_coordinates,
     parse_map_question,
     places_named,
@@ -258,6 +276,25 @@ class _Lookup:
             )
         return ""
 
+    @property
+    def search_note(self) -> str:
+        """The same for a search by name, which looks at no tile."""
+        status = self._state.status if self._state else "ready"
+        if status == "ready":
+            return ""
+        note = "Only the pages of its towns were searched by name. "
+        if status == "building":
+            return note + "This map is still being indexed: ask again in a few seconds."
+        if status == "too_large":
+            return note + (
+                "This map is too large to index while answering. `openzim-mcp build "
+                f"map-index {self._name}`, run once where the server is, makes all of "
+                "it searchable."
+            )
+        if not self._start:
+            note += "Search this archive alone to look through everything on the map."
+        return note.strip()
+
 
 def _find_places(
     archive: Archive, bounds: _Bounds, name: str, lookup: _Lookup
@@ -345,6 +382,97 @@ def _nearest_to(places: List[NamedPlace], towns: List[NamedPlace]) -> List[Named
     ordered = sorted(places, key=lambda place: metres_between(place, town))
     close = [p for p in ordered if metres_between(p, town) <= _IN_TOWN_M]
     return close or ordered
+
+
+class MapMatches(NamedTuple):
+    """What a map has for a search, the best first.
+
+    ``origin`` is the place it was measured from, for a search such as "hospitals
+    near X". ``complete`` says there are no others, and ``indexed`` that the
+    names on the whole map were looked through.
+    """
+
+    found: List[Union[IndexedFeature, Nearby]]
+    complete: bool
+    indexed: bool
+    hint: str = ""
+    origin: Optional[NamedPlace] = None
+
+
+def _matches_near(
+    archive: Archive, bounds: _Bounds, question: MapQuestion, lookup: _Lookup, most: int
+) -> Optional[MapMatches]:
+    """For "hospitals near X"; ``None`` when there is no such place."""
+    places = _find_places(archive, bounds, question.place, lookup)
+    if not places:
+        return None
+    place = places[0]
+    found = nearest_features(
+        place.lat,
+        place.lon,
+        question.what,
+        _reader(archive),
+        enough=most,
+        too_few=1 if question.ask == "in" else None,
+        look_further=_further(lookup),
+    )
+    near: List[Union[IndexedFeature, Nearby]] = []
+    complete = False
+    if found:
+        # A place is not near itself, and its streets are not what is asked for.
+        near += [
+            item
+            for item in found.features
+            if (item.layer, item.label) != ("place", place.label)
+            and (question.what or item.layer != _STREET_LAYER)
+        ]
+        everywhere = found.radius_m is None or question.ask == "in"
+        complete = found.complete and everywhere
+    return MapMatches(
+        near,
+        complete,
+        lookup.if_ready() is not None,
+        f"{_namesakes(places)}{lookup.note}".strip(),
+        place,
+    )
+
+
+def _matches_named(
+    archive: Archive, bounds: _Bounds, name: str, lookup: _Lookup, most: int
+) -> MapMatches:
+    """For the name of a place, or for a kind of place without saying where."""
+    map_index = lookup.wait()
+    if map_index is None:
+        return MapMatches([], False, False, lookup.search_note)
+    if is_kind(name):
+        found = map_index.nearest(*bounds.middle, _wanted(name), limit=most)
+        if found:
+            return MapMatches(
+                list(found),
+                len(found) < most,
+                True,
+                "From the middle of the map outwards. For those around a place, "
+                f"search for `{name} near <place>`.",
+            )
+    found = map_index.named(name, limit=most)
+    if not found:
+        # "High Street, Sliema" says which one is meant.
+        places = _find_places(archive, bounds, name, lookup)
+        found = [
+            IndexedFeature(p.label, p.kind, "" if p.near else "place", p.lat, p.lon, 0)
+            for p in places
+        ]
+    return MapMatches(list(found), len(found) < most, True)
+
+
+def _further(lookup: _Lookup) -> LookFurther:
+    def look_further(
+        at: Tuple[float, float], wanted: _Wanted, most: int
+    ) -> Optional[List[IndexedFeature]]:
+        map_index = lookup.wait()
+        return None if map_index is None else map_index.nearest(*at, wanted, limit=most)
+
+    return look_further
 
 
 class _MapMixin:
@@ -447,6 +575,72 @@ class _MapMixin:
                 max_chars=max_chars,
             )
 
+    def _search_the_map(
+        self,
+        archive: Archive,
+        path: Path,
+        query: str,
+        *,
+        most: int,
+        start_index: bool,
+        only_near: bool = False,
+    ) -> Optional[MapMatches]:
+        """What a map has for a search; ``None`` when the archive is not one.
+
+        With ``only_near``, also ``None`` unless the search asks for what is
+        around a place that the map knows.
+        """
+        question = parse_map_question(query)
+        asks_near = question is not None and question.ask in ("near", "in")
+        if only_near and not asks_near:
+            return None
+        bounds = _map_bounds(archive)
+        if bounds is None:
+            return None
+        lookup = _Lookup(self._map_indexes, archive, path, start=start_index)
+        if question is None:
+            return _matches_named(archive, bounds, query, lookup, most)
+        if not asks_near:
+            name = question.place if question.ask == "where" else query
+            return _matches_named(archive, bounds, name, lookup, most)
+        near = _matches_near(archive, bounds, question, lookup, most)
+        if near is None and not only_near:
+            missing = f'No place called "{question.place}" on this map.{lookup.note}'
+            return MapMatches([], True, lookup.if_ready() is not None, missing)
+        return near
+
+    def _map_row(
+        self,
+        archive: Archive,
+        path: Path,
+        found: Union[IndexedFeature, Nearby],
+        origin: Optional[NamedPlace],
+    ) -> Dict[str, Any]:
+        """One search result for something on the map.
+
+        Its path is the tile it is on, which reads as a list of all that is.
+        """
+        lat, lon = found.lat, found.lon
+        about = found.kind
+        if origin is not None:
+            here = origin.label or f"{origin.lat:.5f}, {origin.lon:.5f}"
+            about += f", {how_far(origin.point, (lat, lon))} of {here}"
+        elif found.layer != "place":
+            lookup = _Lookup(self._map_indexes, archive, path, start=False)
+            map_index = lookup.if_ready()
+            town = map_index.town_near(lat, lon) if map_index else ""
+            about += f", near {town}" if town else ""
+        label = found.label
+        if label in ("", "Unnamed"):
+            label = f"Unnamed {found.kind}"
+        return {
+            "path": tile_path(lat, lon, archive.has_entry_by_path) or _FRONT_PAGE,
+            "title": label,
+            "snippet": f"{about}: {lat:.5f}, {lon:.5f}".removeprefix(", "),
+            "lat": round(lat, 6),
+            "lon": round(lon, 6),
+        }
+
     def _map_entry_text(
         self, archive: Archive, path: str, mime_type: str, content: bytes
     ) -> Optional[str]:
@@ -495,12 +689,6 @@ def _render_near(
 ) -> str:
     place, note = places[0], _namesakes(places)
 
-    def look_further(
-        at: Tuple[float, float], wanted: _Wanted, most: int
-    ) -> Optional[List[IndexedFeature]]:
-        map_index = lookup.wait()
-        return None if map_index is None else map_index.nearest(*at, wanted, limit=most)
-
     def ask(max_chars: Optional[int]) -> Optional[str]:
         return render_nearby(
             question,
@@ -509,7 +697,7 @@ def _render_near(
             limit=limit,
             offset=offset,
             max_chars=max_chars,
-            look_further=look_further,
+            look_further=_further(lookup),
         )
 
     answer = ask(None)

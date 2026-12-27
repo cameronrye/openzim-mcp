@@ -813,6 +813,11 @@ def _direction(a: Point, b: Point) -> str:
     return ("N", "NE", "E", "SE", "S", "SW", "W", "NW")[round(bearing / 45) % 8]
 
 
+def how_far(a: Point, b: Point) -> str:
+    """How far ``b`` is from ``a`` and which way: "1.2 km NE"."""
+    return f"{_distance(metres(a, b))} {_direction(a, b)}"
+
+
 def _distance(metres: float) -> str:
     if metres < 100:
         return f"{metres:.0f} m"

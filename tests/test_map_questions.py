@@ -491,12 +491,11 @@ class TestNearby:
     ) -> None:
         assert "Il-Mellieħa (town): 35.956" in _ask(kiwix_zim, query)
 
-    def test_a_search_that_finds_no_title_says_where_to_look(
-        self, kiwix_zim: Path
-    ) -> None:
+    def test_a_search_finds_a_town_that_has_no_page(self, kiwix_zim: Path) -> None:
         ops = make_zim_ops(str(kiwix_zim.parent))
         payload = ops.search_zim_file_data(str(kiwix_zim), "Mellieha")
-        assert "where is Mellieha" in str(payload["_meta"]["hint"])
+        assert "Mellieħa" in payload["results"][0]["title"]
+        assert "35.956" in payload["results"][0]["snippet"]
 
     def test_limit_and_offset_page_through(self, map_zim: Path) -> None:
         first = _ask(map_zim, "hospitals near Valletta", limit=1)

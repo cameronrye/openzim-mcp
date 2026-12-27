@@ -30,11 +30,12 @@ from openzim_mcp.exceptions import (
     OpenZimMcpArchiveError,
     OpenZimMcpValidationError,
 )
+from openzim_mcp.map_questions import fold_name
 from openzim_mcp.meta import attach_meta
 from openzim_mcp.text_utils import strip_site_suffix, tokenize_for_relevance
 from openzim_mcp.title_promotion import find_title_match
 from openzim_mcp.zim._ops_base import _json
-from openzim_mcp.zim.maps import is_map
+from openzim_mcp.zim.maps import MapMatches
 from openzim_mcp.zim.redirects import best_effort_redirect_chain
 
 if TYPE_CHECKING:
@@ -938,6 +939,21 @@ class _SearchMixin:
             """Resolve via ``ZimOperations`` on the concrete coordinator."""
 
         # Resolve via the namespace mixin; declared here for type checking.
+        def _search_the_map(
+            self,
+            archive: Archive,
+            path: Path,
+            query: str,
+            *,
+            most: int,
+            start_index: bool,
+            only_near: bool = False,
+        ) -> Optional[MapMatches]: ...
+
+        def _map_row(
+            self, archive: Archive, path: Path, found: Any, origin: Any
+        ) -> Dict[str, Any]: ...
+
         def _canonicalise_namespace(self, namespace: str) -> str:
             """Resolve via ``_NamespaceMixin`` on the concrete coordinator."""
 
@@ -985,6 +1001,7 @@ class _SearchMixin:
         offset: int = 0,
         *,
         cursor_archive_identity: Optional[str] = None,
+        start_map_index: bool = True,
     ) -> "SearchResponse":
         """Structured variant of ``search_zim_file``.
 
@@ -997,6 +1014,9 @@ class _SearchMixin:
         resumed cursor. When supplied, it must match the current archive's
         identity or the call is rejected — same anti-cross-archive guard
         as ``walk_namespace`` / ``extract_article_links``.
+
+        ``start_map_index`` unset keeps a search of every archive from indexing
+        each map among them.
 
         Raises:
             OpenZimMcpArchivePathError: If the ZIM file is missing or not an archive
@@ -1073,6 +1093,23 @@ class _SearchMixin:
                 # resulting RuntimeError. Authoritative and message-format
                 # independent (the old string-match on the exception text
                 # didn't even match libzim's current wording).
+                on_map = self._search_the_map(
+                    archive,
+                    validated_path,
+                    query,
+                    most=offset + limit + 1,
+                    start_index=start_map_index,
+                    only_near=bool(archive.has_fulltext_index),
+                )
+                if on_map is not None:
+                    return self._map_search_response(
+                        archive,
+                        validated_path,
+                        query,
+                        on_map,
+                        limit=limit,
+                        offset=offset,
+                    )
                 if not archive.has_fulltext_index:
                     return self._search_titles_only(
                         archive, validated_path, query, limit=limit, offset=offset
@@ -1097,6 +1134,24 @@ class _SearchMixin:
                         preset.max_paragraphs if preset is not None else None
                     ),
                 )
+                if total_results == 0:
+                    # No article has it, but it may be the name of a shop.
+                    on_map = self._search_the_map(
+                        archive,
+                        validated_path,
+                        query,
+                        most=offset + limit + 1,
+                        start_index=start_map_index,
+                    )
+                    if on_map is not None and on_map.found:
+                        return self._map_search_response(
+                            archive,
+                            validated_path,
+                            query,
+                            on_map,
+                            limit=limit,
+                            offset=offset,
+                        )
             logger.debug(f"Search completed: query='{query}', results found")
             reason: Optional[str] = "0_hits" if total_results == 0 else None
 
@@ -1255,26 +1310,13 @@ class _SearchMixin:
         Not cached here: ``find_entry_by_title_data`` caches the lookup.
         """
         window = min(offset + limit, _UNPAGED_LIMIT_CAP)
-        found = self.find_entry_by_title_data(str(validated_path), query, limit=window)
-        if not found["results"]:
-            subject = _WHERE_IS_RE.sub("", query).rstrip(" ?")
-            if subject and subject != query:
-                found = self.find_entry_by_title_data(
-                    str(validated_path), subject, limit=window
-                )
+        found = self._titles_for(validated_path, query, window)
         matches = found["results"]
         if not matches:
             empty = attach_meta(
                 _no_fulltext_index_payload(query, offset=offset, limit=limit),
                 reason="no_xapian_index",
             )
-            if is_map(archive):
-                # Most of what a map names is on its tiles, not in a title.
-                subject = _WHERE_IS_RE.sub("", query).rstrip(" ?")
-                empty["_meta"]["hint"] = (
-                    f"{_TITLES_ONLY_HINT} To look on the map itself, ask `zim_query` "
-                    f'"where is {subject}" or "what is near <place>".'
-                )
             return cast("SearchResponse", empty)
         rows = [
             self._search_result_row(
@@ -1315,6 +1357,110 @@ class _SearchMixin:
             suggestions=found["_meta"].get("suggestions"),
         )
         payload["_meta"]["hint"] = _TITLES_ONLY_HINT
+        return cast("SearchResponse", payload)
+
+    def _titles_for(
+        self, validated_path: Path, query: str, limit: int
+    ) -> "FindEntryResponse":
+        """Entries by title, with "where is" taken off when that finds none."""
+        found = self.find_entry_by_title_data(str(validated_path), query, limit=limit)
+        if not found["results"]:
+            subject = _WHERE_IS_RE.sub("", query).rstrip(" ?")
+            if subject and subject != query:
+                found = self.find_entry_by_title_data(
+                    str(validated_path), subject, limit=limit
+                )
+        return found
+
+    def _map_search_response(
+        self,
+        archive: Archive,
+        validated_path: Path,
+        query: str,
+        on_map: MapMatches,
+        *,
+        limit: int,
+        offset: int,
+    ) -> "SearchResponse":
+        """A page of what a map has: pages of its towns, then the rest by name.
+
+        Not cached here: the title lookup and the index of the map are.
+        """
+        window = offset + limit
+        pages: List[Any] = []
+        pages_done, suggestions = True, None
+        if on_map.origin is None:
+            titles = self._titles_for(
+                validated_path, query, min(window, _UNPAGED_LIMIT_CAP)
+            )
+            pages, pages_done = titles["results"], titles["done"]
+            suggestions = titles["_meta"].get("suggestions")
+            if on_map.found:
+                pages = [p for p in pages if p.get("match_type") != "typo_corrected"]
+        # The page of a town stands for its label.
+        have_pages = {fold_name(page["title"]) for page in pages}
+        named = [
+            item
+            for item in on_map.found
+            if item.layer != "place"
+            or have_pages.isdisjoint(map(fold_name, item.label.split(" / ")))
+        ]
+        rows = [
+            self._search_result_row(
+                archive,
+                page["path"],
+                rank=rank,
+                query=query,
+                snippet_length=None,
+                max_paragraphs=None,
+                validated_path=validated_path,
+            )
+            for rank, page in enumerate(pages[offset:window], start=offset + 1)
+        ]
+        if pages_done:
+            first = max(0, offset - len(pages))
+            rows += [
+                self._map_row(archive, validated_path, item, on_map.origin)
+                for item in named[first : max(0, window - len(pages))]
+            ]
+        total = len(pages) + len(named)
+        done = pages_done and total <= window
+        page_info: Dict[str, Any] = {
+            "offset": offset,
+            "limit": limit,
+            "returned_count": len(rows),
+        }
+        next_cursor: Optional[str] = None
+        if not done or not on_map.complete:
+            page_info["total_is_lower_bound"] = True
+        if not done and rows:
+            page_info["next_offset"] = window
+            next_cursor = self._search_page_cursor(
+                query, limit=limit, last_index=window, validated_path=validated_path
+            )
+        reason: Optional[str] = None if total else "0_hits"
+        hint = on_map.hint
+        if not on_map.indexed and on_map.origin is None:
+            reason = "no_xapian_index"
+        elif not total and not hint:
+            hint = (
+                "Nothing on this map has that name. Search for a kind of place, such "
+                "as `cafes near <place>`, or ask `zim_query` what is near a place."
+            )
+        payload = attach_meta(
+            {
+                "query": query,
+                "results": rows,
+                "next_cursor": next_cursor,
+                "total": total,
+                "done": done,
+                "page_info": page_info,
+            },
+            reason=reason,
+            suggestions=suggestions,
+        )
+        if hint:
+            payload["_meta"]["hint"] = hint
         return cast("SearchResponse", payload)
 
     def _alt_spellings_from_title_index(
@@ -4860,7 +5006,9 @@ class _SearchMixin:
                 budget_exceeded = True
                 break
             try:
-                payload = self.search_zim_file_data(path, query, limit_per_file, 0)
+                payload = self.search_zim_file_data(
+                    path, query, limit_per_file, 0, start_map_index=False
+                )
                 _total = payload.get("total", 0) or 0
                 per_file.append(
                     {
