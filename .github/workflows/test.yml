@@ -373,9 +373,28 @@ jobs:
         run: |
           uv sync --locked
 
+      # The file host turns requests away when it is busy, often enough to fail
+      # this job despite the script's retries. The script skips files it finds,
+      # so a restored copy needs no network, and a miss just downloads.
+      - name: Restore ZIM test data
+        id: zim-test-data
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: test_data/zim-testing-suite
+          key: zim-test-data-${{ hashFiles('scripts/download_test_data.py') }}
+
       - name: Download all ZIM test data
         run: |
           make download-test-data-all
+
+      # Saved before the tests run, because some of them write next to the
+      # archives. The plain cache action would save at the end of the job.
+      - name: Save ZIM test data
+        if: steps.zim-test-data.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: test_data/zim-testing-suite
+          key: ${{ steps.zim-test-data.outputs.cache-primary-key }}
 
       - name: Run comprehensive tests
         run: |
