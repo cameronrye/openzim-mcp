@@ -78,6 +78,9 @@ class SearchHit(TypedDict):
     snippet: str
     # search_all carries archive identity per-hit; per-archive search omits it.
     zim_file: NotRequired[str]
+    # Where it is, for something found on a map rather than by its page.
+    lat: NotRequired[float]
+    lon: NotRequired[float]
 
 
 class FindEntryHit(TypedDict):

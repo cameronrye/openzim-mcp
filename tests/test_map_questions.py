@@ -328,9 +328,13 @@ class TestReadingTheQuestion:
         text = (files("openzim_mcp") / "tools" / "zim_query_description.md").read_text(
             encoding="utf-8"
         )
-        line = next(ln for ln in text.splitlines() if ln.startswith("MAP ARCHIVES"))
-        asked = [parse_map_question(query) for query in re.findall(r'"([^"]+)"', line)]
-        assert [question and question.ask for question in asked] == ["where", "near"]
+        offered = text[text.index("MAP ARCHIVES") :].split("\n\n")[0]
+        asked = [parse_map_question(q) for q in re.findall(r'"([^"]+)"', offered)]
+        assert [question and question.ask for question in asked] == [
+            "where",
+            "near",
+            "route",
+        ]
 
 
 class TestNearby:
@@ -629,6 +633,17 @@ class TestMapFrontPage:
         assert "longitude 14.0 to 14.9" in answer
         assert "what is near <place>" in answer
         assert "Oops" not in answer
+
+    def test_every_question_it_offers_is_understood(self, map_zim: Path) -> None:
+        answer = _ask(map_zim, "show main page")
+        offered = re.findall(r"`([^`]*(?:<place>|\d, )[^`]*)`", answer)
+        asked = [
+            parse_map_question(question.replace("<place>", "Valletta"))
+            for question in offered
+        ]
+        assert None not in asked, offered
+        assert {q.ask for q in asked if q} == {"where", "near", "far", "route"}
+        assert "foot" in {q.mode for q in asked if q}
 
     def test_keeps_the_title_and_licence(self, streetzim_zim: Path) -> None:
         answer = _ask(streetzim_zim, "show main page")
