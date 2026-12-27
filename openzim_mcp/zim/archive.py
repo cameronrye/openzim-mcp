@@ -67,7 +67,7 @@ from openzim_mcp.zim.content import (
     entry_by_alternate_spelling,
     rewrite_well_known_path,
 )
-from openzim_mcp.zim.maps import _MapMixin
+from openzim_mcp.zim.maps import _MapMixin, is_map
 from openzim_mcp.zim.namespace import _NamespaceMixin
 from openzim_mcp.zim.redirects import resolve_redirect_chain
 from openzim_mcp.zim.search import _SearchMixin
@@ -630,8 +630,14 @@ def zim_archive(
         logger.debug(f"Releasing ZIM archive: {file_path}")
 
 
-def _link_graph_report(archive_path: Any, live_uuid: str) -> Dict[str, Any]:
-    """Describe the archive's link-graph sidecar for ``zim_health``.
+def _sidecar_report(
+    name: str,
+    meta: Optional[Dict[str, str]],
+    live_uuid: str,
+    schema_version: int,
+    counts: Tuple[str, ...],
+) -> Dict[str, Any]:
+    """Describe a file built beside the archive for ``zim_health``.
 
     v3.3.1 field report (fid 91): nothing on any surface said whether an
     archive had a link graph, so the only way to find out was to issue an
@@ -640,21 +646,14 @@ def _link_graph_report(archive_path: Any, live_uuid: str) -> Dict[str, Any]:
 
     ``is_stale`` is the load-bearing part. Presence is not usability: a
     sidecar built for a different archive revision or an older schema
-    refuses every inbound query, and a planner that saw only
-    ``has_link_graph: true`` would keep issuing them. The staleness test
-    repeats ``LinkGraphReader.open_for``'s two gates rather than calling it,
-    because that function returns ``None`` for a stale sidecar and a stale
-    one is exactly what this has to be able to describe.
+    refuses every query, and a planner that saw only ``has_link_graph: true``
+    would keep issuing them. The staleness test repeats the two gates of the
+    readers' ``open_for`` rather than calling it, because that function returns
+    ``None`` for a stale sidecar and a stale one is exactly what this has to be
+    able to describe.
     """
-    try:
-        from openzim_mcp.linkgraph.reader import read_sidecar_meta
-        from openzim_mcp.linkgraph.schema import SCHEMA_VERSION
-
-        meta = read_sidecar_meta(str(archive_path))
-    except Exception:  # pragma: no cover — a probe must not fail a health call
-        return {"has_link_graph": False}
     if meta is None:
-        return {"has_link_graph": False}
+        return {f"has_{name}": False}
 
     def _as_int(key: str) -> Optional[int]:
         try:
@@ -663,29 +662,50 @@ def _link_graph_report(archive_path: Any, live_uuid: str) -> Dict[str, Any]:
             return None
 
     return {
-        "has_link_graph": True,
-        "link_graph": {
+        f"has_{name}": True,
+        name: {
             "built_at": meta.get("built_at"),
             "builder_version": meta.get("builder_version"),
             "schema_version": meta.get("schema_version"),
-            "node_count": _as_int("node_count"),
-            "edge_count": _as_int("edge_count"),
+            **{key: _as_int(key) for key in counts},
             "is_stale": (
-                meta.get("schema_version") != str(SCHEMA_VERSION)
+                meta.get("schema_version") != str(schema_version)
                 or meta.get("archive_uuid") != live_uuid
             ),
         },
     }
 
 
-def _with_link_graph_report(
+def _with_sidecar_reports(
     verdict: Dict[str, Any], archive_path: Any
 ) -> "ArchiveValidationResponse":
-    """A cached archive ``verdict`` plus the sidecar as it is on disk now.
+    """A cached archive ``verdict`` plus the sidecars as they are on disk now.
 
     A fresh dict: ``verdict`` is the cache's own copy.
     """
-    data = {**verdict, **_link_graph_report(archive_path, str(verdict["uuid"]))}
+    from openzim_mcp.linkgraph import reader as link_graph
+    from openzim_mcp.linkgraph import schema as link_graph_schema
+    from openzim_mcp.mapindex import reader as map_index
+    from openzim_mcp.mapindex import schema as map_index_schema
+
+    data = dict(verdict)
+    is_map = data.pop("is_map")
+    uuid = str(verdict["uuid"])
+    data |= _sidecar_report(
+        "link_graph",
+        link_graph.read_sidecar_meta(str(archive_path)),
+        uuid,
+        link_graph_schema.SCHEMA_VERSION,
+        ("node_count", "edge_count"),
+    )
+    if is_map:
+        data |= _sidecar_report(
+            "map_index",
+            map_index.read_index_meta(str(archive_path)),
+            uuid,
+            map_index_schema.SCHEMA_VERSION,
+            ("feature_count",),
+        )
     return cast("ArchiveValidationResponse", attach_meta(data))
 
 
@@ -1083,16 +1103,17 @@ class ZimOperations(
         # v2: only the archive's own verdict is cached. The sidecar report rode
         # along under a key a sidecar build or delete cannot move, so it was
         # misreported until the TTL ran out; it is read fresh on every call.
+        # v3: also whether the archive is a map, which decides what is reported.
         from openzim_mcp.bundle import archive_stat_token
 
         cache_key = (
-            f"validation_data:v2:{validated_path}:"
+            f"validation_data:v3:{validated_path}:"
             f"{archive_stat_token(validated_path)}"
         )
         cached_result = self.cache.get(cache_key)
         if cached_result is not None:
             logger.debug(f"Returning cached validation for: {validated_path}")
-            return _with_link_graph_report(cached_result, validated_path)
+            return _with_sidecar_reports(cached_result, validated_path)
 
         import openzim_mcp.zim_operations as _zim_ops_shim
 
@@ -1114,11 +1135,12 @@ class ZimOperations(
                     "has_title_index": bool(archive.has_title_index),
                     "uuid": str(archive.uuid),
                     "is_multipart": bool(archive.is_multipart),
+                    "is_map": is_map(archive),
                 }
 
             self.cache.set(cache_key, data)
             logger.info(f"Validated archive: {validated_path}")
-            return _with_link_graph_report(data, validated_path)
+            return _with_sidecar_reports(data, validated_path)
 
         except Exception as e:
             logger.error(f"Validation failed for {validated_path}: {e}")

@@ -861,6 +861,9 @@ class ArchiveValidationResponse(TypedDict):
     # another archive revision refuses every inbound call.
     has_link_graph: bool
     link_graph: NotRequired[dict[str, Any]]
+    # The same for the index of a map's places, on map archives only.
+    has_map_index: NotRequired[bool]
+    map_index: NotRequired[dict[str, Any]]
     _meta: MetaEnvelope
 
 

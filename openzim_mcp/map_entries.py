@@ -523,47 +523,68 @@ def _vertices(geometry: bytes) -> Iterator[Tuple[int, int]]:
 
 def _path_vertices(geometry: bytes) -> Iterator[Tuple[bool, int, int]]:
     """Every vertex, with whether it starts a new point, line or ring."""
-    stream = _varints(geometry)
-    x = y = 0
-    for command in stream:
-        operation, count = command & 7, command >> 3
+    numbers = list(_varints(geometry))
+    x = y = at = 0
+    while at < len(numbers):
+        operation, count = numbers[at] & 7, numbers[at] >> 3
+        at += 1
         if operation == 7:  # ClosePath carries no coordinates
             continue
-        for _ in range(count):
-            dx, dy = next(stream, None), next(stream, None)
-            if dx is None or dy is None:
-                return
-            x, y = x + _unzigzag(dx), y + _unzigzag(dy)
+        end = at + 2 * count
+        # A damaged count may promise more than there is.
+        for i in range(at, min(end, len(numbers) - 1), 2):
+            dx, dy = numbers[i], numbers[i + 1]
+            x += (dx >> 1) ^ -(dx & 1)
+            y += (dy >> 1) ^ -(dy & 1)
             yield operation == 1, x, y
+        at = end
 
 
 def _fields(data: bytes) -> Iterator[Tuple[int, Any]]:
     """``(field number, value)`` for each field of a protobuf message."""
-    at = 0
-    while at < len(data):
-        key, at = _varint(data, at)
+    at, end = 0, len(data)
+    while at < end:
+        # Nearly every key and most sizes are a single byte.
+        key = data[at]
+        if key < 0x80:
+            at += 1
+        else:
+            key, at = _varint(data, at)
         wire = key & 7
         if wire == 0:
             value, at = _varint(data, at)
             yield key >> 3, value
             continue
         if wire == 2:
-            size, at = _varint(data, at)
+            size = data[at]
+            if size < 0x80:
+                at += 1
+            else:
+                size, at = _varint(data, at)
         elif wire in (1, 5):
             size = 8 if wire == 1 else 4
         else:
             raise ValueError(f"unknown protobuf wire type {wire}")
-        if at + size > len(data):
+        if at + size > end:
             raise ValueError("protobuf field runs past the end")
         yield key >> 3, data[at : at + size]
         at += size
 
 
 def _varints(data: bytes) -> Iterator[int]:
-    at = 0
-    while at < len(data):
-        value, at = _varint(data, at)
-        yield value
+    # Written out rather than calling ``_varint``: a map has tens of millions.
+    value = shift = 0
+    for byte in data:
+        if byte < 0x80:
+            yield value | byte << shift
+            value = shift = 0
+        else:
+            value |= (byte & 0x7F) << shift
+            shift += 7
+            if shift >= 64:
+                raise ValueError("protobuf varint is too long")
+    if shift:
+        raise ValueError("protobuf varint is cut short")
 
 
 def _varint(data: bytes, at: int) -> Tuple[int, int]:

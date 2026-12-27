@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 import struct
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from libzim.writer import Creator, Hint, Item, StringProvider
 
@@ -102,6 +102,61 @@ def pixel(z: int, x: int, y: int, lat: float, lon: float) -> Pixel:
         round(((lon + 180) / 360 * n - x) * EXTENT),
         round(((1 - mercator / math.pi) / 2 * n - y) * EXTENT),
     )
+
+
+def tile_of(z: int, lat: float, lon: float) -> Tuple[int, int, int]:
+    """The tile at zoom ``z`` that a position falls on."""
+    x, y = pixel(z, 0, 0, lat, lon)
+    return z, x // EXTENT, y // EXTENT
+
+
+def point_tiles(
+    layers: Dict[str, List[Tuple[float, float, Dict[str, Any]]]], z: int
+) -> Iterator[Tuple[str, str, str, bytes]]:
+    """Tile rows at zoom ``z`` holding each point on the tile it falls in."""
+    by_tile: Dict[Tuple[int, int, int], Dict[str, List[Feature]]] = {}
+    for name, points in layers.items():
+        for lat, lon, tags in points:
+            tile = tile_of(z, lat, lon)
+            by_tile.setdefault(tile, {}).setdefault(name, []).append(
+                (POINT, [pixel(*tile, lat, lon)], tags)
+            )
+    yield from tile_rows(by_tile)
+
+
+def tile_rows(
+    by_tile: Dict[Tuple[int, int, int], Dict[str, List[Feature]]],
+) -> Iterator[Tuple[str, str, str, bytes]]:
+    """Archive rows for tiles given as ``{(z, x, y): {layer: features}}``."""
+    for (z, x, y), found in by_tile.items():
+        path = f"tiles/{z}/{x}/{y}.pbf"
+        body = b"".join(layer(name, features) for name, features in found.items())
+        yield path, path, TILE_MIME, body
+
+
+def add_line(
+    by_tile: Dict[Tuple[int, int, int], Dict[str, List[Feature]]],
+    name: str,
+    points: Sequence[Tuple[float, float]],
+    tags: Dict[str, Any],
+    z: int = 14,
+) -> None:
+    """Draw a line on every tile it comes near, as a tile builder does."""
+    n = 2**z
+    drawn = [pixel(z, 0, 0, lat, lon) for lat, lon in points]
+    tiles = set()
+    for (ax, ay), (bx, by) in zip(drawn, drawn[1:]):
+        steps = max(abs(bx - ax), abs(by - ay)) // 64 + 1
+        for step in range(steps + 1):
+            px, py = ax + (bx - ax) * step // steps, ay + (by - ay) * step // steps
+            # A tile also holds what is just past its edge.
+            for dx, dy in ((0, 0), (64, 0), (-64, 0), (0, 64), (0, -64)):
+                tiles.add(((px + dx) // EXTENT, (py + dy) // EXTENT))
+    for x, y in tiles:
+        local = [(px - x * EXTENT, py - y * EXTENT) for px, py in drawn]
+        by_tile.setdefault((z, x % n, y), {}).setdefault(name, []).append(
+            (LINE, local, tags)
+        )
 
 
 def place_page(label: str, lat: float, lon: float, zoom: int = 6) -> str:

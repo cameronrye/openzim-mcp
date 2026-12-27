@@ -32,7 +32,9 @@ from tests._map_archive_helpers import (
     layer,
     pixel,
     place_page,
+    point_tiles,
     streetzim_page,
+    tile_of,
     write_zim,
 )
 from tests.conftest_v2_fixtures import make_zim_ops
@@ -40,25 +42,6 @@ from tests.conftest_v2_fixtures import make_zim_ops
 VALLETTA = (35.89833, 14.5125)
 HTML = "text/html"
 Named = Tuple[str, str, float, float]
-
-
-def _tile_of(z: int, lat: float, lon: float) -> Tuple[int, int, int]:
-    x, y = pixel(z, 0, 0, lat, lon)
-    return z, x // 4096, y // 4096
-
-
-def _tiles(layers: Dict[str, List[Tuple[float, float, Dict[str, Any]]]], z: int) -> Any:
-    """Tile rows at zoom ``z`` holding each point on the tile it falls in."""
-    by_tile: Dict[Tuple[int, int, int], Dict[str, list]] = {}
-    for name, points in layers.items():
-        for lat, lon, tags in points:
-            tile = _tile_of(z, lat, lon)
-            by_tile.setdefault(tile, {}).setdefault(name, []).append(
-                (POINT, [pixel(*tile, lat, lon)], tags)
-            )
-    for (tz, x, y), found in by_tile.items():
-        path = f"tiles/{tz}/{x}/{y}.pbf"
-        yield path, path, TILE_MIME, b"".join(layer(n, f) for n, f in found.items())
 
 
 # North is +lat; 0.001 degrees of latitude is 111 m.
@@ -121,7 +104,7 @@ TOWNS: List[Tuple[float, float, Dict[str, Any]]] = [
 @pytest.fixture(scope="module")
 def kiwix_zim(tmp_path_factory: pytest.TempPathFactory) -> Path:
     config = {"boundingBox": [[14.0, 35.5], [14.9, 36.4]], "zimName": "maps_en_malta"}
-    street = _tile_of(14, *VALLETTA)
+    street = tile_of(14, *VALLETTA)
     near, far = (
         pixel(*street, 35.89843, 14.5126),
         pixel(*street, 35.9050, 14.5200),
@@ -148,13 +131,13 @@ def kiwix_zim(tmp_path_factory: pytest.TempPathFactory) -> Path:
                 ],
             ),
         ),
-        *_tiles({"place": TOWNS, "aerodrome_label": AIRPORTS}, 10),
+        *point_tiles({"place": TOWNS, "aerodrome_label": AIRPORTS}, 10),
         # Every Kiwix map has the first few zoom levels of the whole world.
-        *_tiles({"place": [(48.86, 2.35, {"name": "Paris", "class": "city"})]}, 0),
+        *point_tiles({"place": [(48.86, 2.35, {"name": "Paris", "class": "city"})]}, 0),
     ]
     detailed = {
         path: (path, title, mime, body)
-        for path, title, mime, body in _tiles({"poi": POIS, "place": TOWNS}, 14)
+        for path, title, mime, body in point_tiles({"poi": POIS, "place": TOWNS}, 14)
     }
     path = "tiles/{}/{}/{}.pbf".format(*street)
     _p, title, mime, body = detailed[path]
@@ -218,8 +201,8 @@ def streetzim_zim(tmp_path_factory: pytest.TempPathFactory) -> Path:
             HTML,
             "<h1>Luqa</h1><p>Near Valletta, with hospitals.</p>",
         ),
-        *_tiles(points, 10),
-        *_tiles(points, 14),
+        *point_tiles(points, 10),
+        *point_tiles(points, 14),
     ]
     return write_zim(
         tmp_path_factory.mktemp("streetzim") / "osm-malta.zim",
@@ -257,7 +240,7 @@ def dense_zim(tmp_path_factory: pytest.TempPathFactory) -> Path:
     rows: List[Tuple[str, str, str, Any]] = [
         ("index.html", "index.html", HTML, "<p>Loading</p>"),
         ("tiles/0/0/0.pbf", "tiles/0/0/0.pbf", TILE_MIME, b""),
-        *_tiles({"poi": bars}, 14),
+        *point_tiles({"poi": bars}, 14),
     ]
     return write_zim(tmp_path_factory.mktemp("dense") / "maps_dense.zim", rows)
 
@@ -610,11 +593,11 @@ class TestStreetZim:
 
     def test_tile_names_are_read(self, streetzim_zim: Path) -> None:
         ops = make_zim_ops(str(streetzim_zim.parent))
-        path = "tiles/{}/{}/{}.pbf".format(*_tile_of(14, 35.9564, 14.3622))
+        path = "tiles/{}/{}/{}.pbf".format(*tile_of(14, 35.9564, 14.3622))
         body = str(ops.get_zim_entry_data(str(streetzim_zim), path)["content"])
         assert "- Mellieha / Il-Mellieħa (town) " in body
 
-    def test_a_place_page_points_at_its_tiles(self, streetzim_zim: Path) -> None:
+    def test_a_place_page_points_at_itspoint_tiles(self, streetzim_zim: Path) -> None:
         ops = make_zim_ops(str(streetzim_zim.parent))
         body = str(
             ops.get_zim_entry_data(str(streetzim_zim), "search/valletta-597.html")[
@@ -672,7 +655,7 @@ def test_a_place_on_the_date_line_gets_its_tile() -> None:
 def test_a_damaged_tile_never_raises() -> None:
     from openzim_mcp.map_questions import nearest_features, places_named
 
-    tile = _tile_of(14, *VALLETTA)
+    tile = tile_of(14, *VALLETTA)
     path = "tiles/{}/{}/{}.pbf".format(*tile)
     spot = pixel(*tile, *VALLETTA)
     whole = b"".join(
@@ -692,7 +675,7 @@ def test_a_damaged_tile_never_raises() -> None:
 def test_a_nearer_place_on_the_next_tile_comes_first() -> None:
     from openzim_mcp.map_questions import nearest_features
 
-    z, x, y = _tile_of(14, *VALLETTA)
+    z, x, y = tile_of(14, *VALLETTA)
     # One pixel in from the west edge; the far bar is on this tile.
     lat, lon = _Tile(z, x, y).position(1 / 4096, 0.5)
     bar = {"class": "bar"}
@@ -713,7 +696,7 @@ def test_a_nearer_place_on_the_next_tile_comes_first() -> None:
 def test_near_reaches_across_the_date_line() -> None:
     from openzim_mcp.map_questions import nearest_features
 
-    y = _tile_of(14, -16.8, 179.9999)[2]
+    y = tile_of(14, -16.8, 179.9999)[2]
     bar = (POINT, [(10, 2048)], {"name": "Other Side", "class": "bar"})
     tiles = {
         f"tiles/14/{2**14 - 1}/{y}.pbf": b"",
@@ -730,7 +713,7 @@ def test_near_reaches_across_the_date_line() -> None:
 def test_a_point_inside_an_area_is_at_no_distance() -> None:
     from openzim_mcp.map_questions import nearest_features
 
-    tile = _tile_of(14, *VALLETTA)
+    tile = tile_of(14, *VALLETTA)
     path = "tiles/{}/{}/{}.pbf".format(*tile)
     x, y = pixel(*tile, *VALLETTA)
     square = [(x - 900, y - 900), (x + 900, y - 900), (x + 900, y + 900)]
@@ -744,7 +727,7 @@ def test_a_point_inside_an_area_is_at_no_distance() -> None:
 def test_a_polygon_counts_from_its_nearest_edge(kiwix_zim: Path) -> None:
     from openzim_mcp.map_questions import nearest_features
 
-    tile = _tile_of(14, *VALLETTA)
+    tile = tile_of(14, *VALLETTA)
     path = "tiles/{}/{}/{}.pbf".format(*tile)
     corner = pixel(*tile, *VALLETTA)
     square = [corner, (corner[0] + 900, corner[1]), (corner[0] + 900, corner[1] + 900)]

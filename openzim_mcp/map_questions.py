@@ -309,6 +309,8 @@ TOWN_CLASSES = frozenset(
 )
 _FAR_ZOOM = 10
 _STREET_LAYER = "transportation_name"
+# What these name is a line or an area, cut at the edge of each tile.
+CUT_LAYERS = frozenset({_STREET_LAYER, "park", "water_name", "waterway"})
 _NAMED_LAYERS = frozenset(
     {
         "aerodrome_label",
@@ -335,12 +337,21 @@ class _Wanted(NamedTuple):
         far = self.layers <= _FAR_LAYERS and self.tags <= TOWN_CLASSES | {"aerodrome"}
         return _FAR_ZOOM if far and (self.layers or self.tags) else _MAX_ZOOM
 
+    def is_listed_as(self, kind: str) -> bool:
+        """Whether a kind was asked for in the words it is listed by.
+
+        "Jewelry shops" is no kind of its own here, but it reads as one there.
+        """
+        return bool(self.name) and singular(self.name) in kind
+
+    def is_part_of(self, label: str) -> bool:
+        """Whether a name has what was asked for in it."""
+        return bool(self.name) and self.name in fold_name(label)
+
     def matches(self, feature: _Feature, label: str) -> bool:
         if self.name:
-            # A kind is asked for as it is listed: "jewelry shops".
-            singular = _singular(self.name)
-            return self.name in fold_name(label) or singular in fold_name(
-                _kind(feature)
+            return self.is_part_of(label) or self.is_listed_as(
+                fold_name(_kind(feature))
             )
         if feature.layer in self.layers:
             return bool(label)
@@ -357,7 +368,7 @@ class _Wanted(NamedTuple):
 
 def _kind_tags(what: str) -> Optional[str]:
     phrase = _fold_kind(what)
-    for candidate in (phrase, _singular(phrase)):
+    for candidate in (phrase, singular(phrase)):
         if candidate in _KINDS:
             return _KINDS[candidate]
         tag = candidate.replace(" ", "_")
@@ -376,7 +387,7 @@ def is_kind(what: str) -> bool:
     return _kind_tags(what) is not None
 
 
-def _singular(phrase: str) -> str:
+def singular(phrase: str) -> str:
     if phrase.endswith("ies"):
         return phrase[:-3] + "y"
     if phrase.endswith(("ches", "shes", "sses", "xes")):
@@ -470,8 +481,7 @@ def _search_around(
             seen = True
             for item in _measure(tile, content, here, origin, wanted, kinds):
                 key: Tuple[str, ...] = (item.layer, item.label)
-                # A street or an area is cut at the edge of each tile.
-                if item.layer not in (_STREET_LAYER, "park", "waterway"):
+                if item.layer not in CUT_LAYERS:
                     key += (item.kind, f"{item.lat:.5f}", f"{item.lon:.5f}")
                 if key not in best or item.metres < best[key].metres:
                     best[key] = item
@@ -524,7 +534,7 @@ def _measure(
         yield Nearby(
             label or "Unnamed",
             _kind(feature),
-            _metres(origin, (lat, lon)),
+            metres(origin, (lat, lon)),
             lat,
             (lon + 180) % 360 - 180,
             tile.decimals,
@@ -602,7 +612,8 @@ def _pixels(z: int, lat: float, lon: float) -> Point:
     return (lon + 180) / 360 * n % n, (1 - mercator / math.pi) / 2 * n
 
 
-def _metres(a: Point, b: Point) -> float:
+def metres(a: Point, b: Point) -> float:
+    """How far apart two positions are, over the ground in a straight line."""
     lat_a, lat_b = math.radians(a[0]), math.radians(b[0])
     half = (
         math.sin((lat_b - lat_a) / 2) ** 2
@@ -614,7 +625,7 @@ def _metres(a: Point, b: Point) -> float:
 
 
 def metres_between(a: "NamedPlace", b: "NamedPlace") -> float:
-    return _metres(a.point, b.point)
+    return metres(a.point, b.point)
 
 
 def _direction(a: Point, b: Point) -> str:
