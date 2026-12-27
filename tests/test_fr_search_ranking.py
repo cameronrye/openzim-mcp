@@ -187,6 +187,16 @@ def _links_to_the_archive_library(message: str) -> bool:
 class TestFulltextResponseBudget:
     """A documented-legal ``limit`` must not be an unbounded amplifier."""
 
+    @pytest.fixture(autouse=True)
+    def _clock_stands_still(self, monkeypatch) -> None:
+        """Leave the character budget as the only thing that can end a page.
+
+        A page also ends after ``RESULT_BUDGET_SECONDS``. A busy CI runner
+        needs that long for the wide pages below, and then two identical
+        searches stop at different rows. The deadline test sets its own clock.
+        """
+        monkeypatch.setattr("openzim_mcp.zim.search._monotonic", lambda: 0.0)
+
     def test_wide_limit_stops_at_the_character_budget(
         self, ops_and_file, monkeypatch
     ) -> None:
