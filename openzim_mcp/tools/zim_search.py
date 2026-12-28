@@ -284,7 +284,6 @@ def register(server: "OpenZimMcpServer") -> None:
                 zim_file_path=zim_file_path,
                 cross_file=cross_file,
                 limit=limit,
-                offset=offset,
             )
 
         except Exception as e:  # noqa: BLE001 — broad catch matches b13 envelope
@@ -814,7 +813,6 @@ async def _handle_title_mode(
     zim_file_path: Optional[str],
     cross_file: bool,
     limit: Optional[int],
-    offset: int,
 ) -> Any:
     """Title-mode dispatch with conditional preprocessing + promotion.
 

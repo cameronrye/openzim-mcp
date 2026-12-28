@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import shutil
 from pathlib import Path
@@ -13,6 +14,7 @@ from libzim.writer import Creator, Hint
 from openzim_mcp.library import (
     About,
     Fit,
+    Fits,
     Page,
     clear_winner,
     closest,
@@ -31,7 +33,7 @@ from openzim_mcp.library_routing import (
 from openzim_mcp.map_questions import NamedPlace
 from openzim_mcp.passages import Passage
 from openzim_mcp.simple_tools import SimpleToolsHandler, _server_advice
-from openzim_mcp.zim.maps import _Bounds
+from openzim_mcp.zim.maps import _Bounds, _is_surely
 from openzim_mcp.zim_operations import ZimOperations
 
 from ._map_archive_helpers import _Item, write_zim
@@ -161,18 +163,18 @@ class TestTheWords:
 
 class TestTheWording:
     def test_no_more_than_three_others(self) -> None:
-        fits = [Fit(f"/z/{name}.zim", 2.0, whole=True) for name in "abcdef"]
+        fits = Fits(Fit(f"/z/{name}.zim", 2.0, whole=True) for name in "abcdef")
         text = introduction("/z/a.zim", fits, [found.archive for found in fits])
         assert "`d.zim`" in text and "e.zim" not in text
 
     def test_a_very_long_address_is_left_out(self) -> None:
         page = Page("x" * 101, "Long")
-        fits = [Fit("/z/a.zim", 2.0), Fit("/z/b.zim", 2.0, (page,))]
+        fits = Fits([Fit("/z/a.zim", 2.0), Fit("/z/b.zim", 2.0, (page,))])
         text = introduction("/z/a.zim", fits, ["/z/a.zim", "/z/b.zim"])
         assert "`b.zim`:" in text and "xxx" not in text
 
     def test_what_has_no_page_is_not_among_the_closest(self) -> None:
-        fits = [Fit("/z/a.zim", 0.2, (Page("P", "P"),)), Fit("/z/map.zim", 0.1)]
+        fits = Fits([Fit("/z/a.zim", 0.2, (Page("P", "P"),)), Fit("/z/map.zim", 0.1)])
         text = closest(fits, ["/z/a.zim", "/z/map.zim"])
         assert "a.zim" in text and "map.zim" not in text
 
@@ -312,6 +314,15 @@ class TestTheMap:
         assert not fiji.cover(-17.0, 170.0) and not fiji.cover(5.0, 178.0)
 
 
+def test_what_somebody_who_names_a_place_has_in_mind() -> None:
+    aquarium = [NamedPlace("National Aquarium", "aquarium", 46.0, 15.0)]
+    assert _is_surely("the aquarium", aquarium)
+    assert not _is_surely("aquarium", aquarium)
+    butcher = [NamedPlace("London", "butcher shop", 46.0, 15.0)]
+    assert not _is_surely("London", butcher)
+    assert not _is_surely("the london", butcher)
+
+
 class TestTheSearch:
     def test_talks_and_documents_count_once_read(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -332,7 +343,8 @@ class TestTheSearch:
         found = ops.fitting_archives("sand filter")[0]
         assert found.pages[0].path == "doc.pdf" and found.whole
         # 40 matches in an archive of one article: as common as can be.
-        assert found.score == pytest.approx(2.4)
+        size = 0.02 * math.log1p(1)
+        assert found.score == pytest.approx(2.4 + size)
 
     def test_another_name_leads_to_the_page(self, tmp_path: Path) -> None:
         source = tmp_path / "source"

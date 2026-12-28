@@ -125,7 +125,6 @@ class _RerankMixin:
         *,
         payload: Dict[str, Any],
         query: str,
-        limit: Optional[int],
         results_key: str = "results",
     ) -> Dict[str, Any]:
         """Apply cross-encoder rerank to a compact-mode search payload.

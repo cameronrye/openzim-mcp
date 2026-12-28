@@ -106,33 +106,39 @@ _SEARCH_LEAD = (
     rf"(?:(?:{'|'.join(_BEFORE_A_REQUEST.split())})\b[\s,]*)*"
     r"|\b(?:to|you|me|i|we|us|please|then|just|also|go|should|let'?s)\s+)"
 )
-# What makes "search" the first half of a name, even at the start.
+# What makes "search" the first half of a name, even at the start. Some only
+# when nothing follows: "search languages spoken in India" is a command.
 _SEARCH_NAMES = (
-    r"(?!\s+(?:algorithms?|and\s+(?:replace|rescue|seizure)|engines?|languages?"
-    r"|optimi[sz]ation|part(?:y|ies)|syntax|trees?|warrants?)\b)"
+    r"(?!\s+(?:and\s+(?:replace|rescue|seizure)|engines?"
+    r"|optimi[sz]ation|part(?:y|ies)|syntax|warrants?)\b"
+    r"|\s+(?:algorithms?|languages?|trees?)\W*$)"
 )
 _SEARCH_VERB = (
-    rf"(?:{_SEARCH_LEAD}(?:search|find|query|look(?=\s+for\b))\b{_SEARCH_NAMES}"
-    r"|\b(?:do|run|perform|make|start)\s+an?\s+(?:\w+\s+){0,3}search"
+    rf"(?:{_SEARCH_LEAD}(?:(?:search|query)\b{_SEARCH_NAMES}|find\b|look(?=\s+for\b))"
+    r"|\b(?:do|run|perform|make|start)\s+an?\s+(?:[\w-]+\s+){0,3}search"
     r"(?:(?=\s+for\b)|\s+(?:on|about)(?=\s)))"
 )
 # And what may stand between it and what to look for: "search for: cats".
 _AFTER_SEARCH = r"(?:\s+for\b)?(?:\s*:\s*|\s+)"
 # "Look up" asks for the page itself, not for a list of results.
-_LOOK_UP = r"look\s+(?:up|into)\b(?=\s+\S)"
+_LOOK_UP = r"look\s+(?:up|into)\b(?:\s+the\s+(?:word|term|phrase)\b)?(?=\s+\S)"
 
 # The many ways to ask about something: "do you have anything on cats". All of
 # it was looked for, and no page says "do you have anything on".
-_SOME = r"(?:(?:me|us|an?|the|some|any|all|more|your|good|other|bit|little)\s+)*"
+_SOME = (
+    r"(?:(?:me|us|an?|the|some|any|all|more|your|good|other|bit|little|few|key|quick"
+    r"|basic|interesting|fun|\d{1,2})\s+)*"
+)
 _KNOWLEDGE = r"(?:info(?:rmation)?|details|facts|anything|something|everything)"
 _ASKS_ABOUT = (
     rf"^\W*(?:(?:{'|'.join(_BEFORE_A_REQUEST.split())})\b(?:['’]d\b)?[\s,]*)*"
     r"(?:what\s+(?:do|can)\s+you\s+(?:know|have|say|tell\s+(?:me|us))\s+(?:about|on)"
     r"|(?:(?:do|have)\s+(?:you|we)\s+(?:have|got|know)|(?:is|are)\s+there)\s+"
     rf"{_SOME}(?:{_KNOWLEDGE}|articles?|pages?|entry|entries)\s+(?:about|on)"
+    r"|any\s+(?:articles|pages|entries)\s+(?:about|on)"
     # "Get the article about cats" is an intent of its own.
     r"|(?!(?:get|show|read|fetch)\s+(?:(?:the|an?)\s+)?(?:article|page|entry)\b)"
-    r"(?:(?:find|get|give|show|fetch|see|read)\s+)?"
+    r"(?:(?:find|get|give|show|fetch|see|read|search(?:\s+for)?|look\s+for)\s+)?"
     rf"{_SOME}(?:{_KNOWLEDGE}|article|page|entry)\s+(?:about|on)"
     r"|(?:know|learn|hear|read|find\s+out|tell\s+(?:me|us)|teach\s+(?:me|us))\s+"
     rf"{_SOME}(?:{_KNOWLEDGE}\s+)?about"
@@ -140,12 +146,27 @@ _ASKS_ABOUT = (
     r"|(?:i['’]?m|(?:i\s+)?am|we\s+are|we['’]re)\s+(?:curious\s+about|interested\s+in)"
     r"|understand)\s+(?=\S)"
 )
-# "Show me cats" too, when it asks for nothing else we know.
+# How it is to be told, which no page says: "explain it like I'm five".
+_FOR_WHOM = (
+    r",?\s+(?:(?:to|for)\s+an?\s+(?:\w+|\d+)[\s-]+years?[\s-]+olds?"
+    r"|to\s+an?\s+(?:child|kid|beginner|layman|layperson)"
+    r"|like\s+i(?:['’]?m|\s+am)\s+(?:an?\s+)?\w+(?:[\s-]+\w+){0,3}"
+    r"|in\s+(?:simple|plain|layman['’]?s?|easy)\s+(?:english|language|terms|words)"
+    r"|in\s+(?:a\s+(?:nutshell|few\s+words|sentence)|brief|detail|short)"
+    r"|briefly|step\s+by\s+step)\W*$"
+)
+# "Show me cats" too, when it asks for nothing else we know. "Show me what a
+# volcano looks like" is a question, and a list or a difference is not a topic.
 _SHOW_ME = (
     r"^\W*(?:(?:please|kindly|(?:can|could|would|will)\s+(?:you|u))\s+)*"
-    r"show\s+(?:me|us)\s+(?=\S)"
+    r"show\s+(?:me|us)\s+(?!(?:how|what|when|where|which|who|why)\b"
+    r"|(?:(?:the|an?|some)\s+)?(?:differences?|examples?|lists?)\b)(?=\S)"
 )
 _ASKS_ABOUT_RE = re.compile(f"{_ASKS_ABOUT}|{_SHOW_ME}", re.IGNORECASE)
+# What may follow it: "is there anything about cats in here?"
+_IN_HERE = (
+    r"\s+in\s+(?:here|there|(?:this|the|your|these|any)\s+(?:archives?|library))\W*$"
+)
 
 # What may stand between a verb and what it is about: "list all the archives".
 _ALL_THE = r"(?:(?:me|all|of|the|my|your|any|available|loaded)\s+)*"
@@ -366,7 +387,7 @@ _LEADING_INTENT_KEYWORDS_RE = re.compile(
     r"(?:"
     r"table\s+of\s+contents|"
     r"structure|outline|sections?|headings?|"
-    r"summary|summarize|summarise|overview|brief|"
+    r"summary|summarize|summarise|overview|brief|tl;?dr|"
     r"toc|contents"
     r")"
     r"\b\s+",
@@ -388,7 +409,9 @@ _TAIL_LEADING_CONTENTS_RE = re.compile(r"^contents\s+", re.IGNORECASE)
 # after the object noun: past a preposition the user is spelling the title
 # out (``summary of About a Boy``), where ``about`` is the title's own
 # first word.
-_TAIL_LEADING_ABOUT_RE = re.compile(r"^about\s+", re.IGNORECASE)
+_TAIL_LEADING_ABOUT_RE = re.compile(
+    r"^(?:about|called|entitled|named|titled)\s+", re.IGNORECASE
+)
 
 # ...except ``on`` after a determined noun. ``summarize the article on
 # Photosynthesis`` — README's own example — kept ``on photosynthesis`` as
@@ -398,6 +421,34 @@ _TAIL_LEADING_ABOUT_RE = re.compile(r"^about\s+", re.IGNORECASE)
 # (``get article On Fire (book)``).
 _TAIL_LEADING_ON_RE = re.compile(r"^on\s+", re.IGNORECASE)
 _OBJECT_DETERMINERS = frozenset({"the", "a", "an", "this", "that"})
+
+
+# These are what they are called: the web page, the whole article, data entry.
+_KINDS_OF_PAGE = (
+    r"(?:(?:blank|current|double|entire|first|full|last|main|new|next|previous|same"
+    r"|whole)\s+(?:article|entry|page)|(?:front|home|landing|man|title|web)\s+page"
+    r"|(?:in)?definite\s+article|data\s+entry)"
+)
+# ``Open the elephant article``: the name comes first. And ``the article about
+# chess``, as part of a longer request.
+_NAME_BEFORE_THE_NOUN = (
+    r"^\W*(?:(?:please|(?:can|could|would|will)\s+you)\s+)*"
+    r"(?:get|show|read|display|fetch|open)\s+(?:(?:me|us)\s+)?the\s+"
+    rf"(?!(?:{_KINDS_OF_PAGE}|article|entry|page)\b)(?!.*\b(?:about|for|from|in|of|on|to)\s+(?:the|this)\b)"
+    r"(\S.*?)\s+(?:article|entry|page)\W*$"
+)
+_THE_PAGE_ON_RE = re.compile(
+    r"^(?:the|an?)\s+(?:wiki(?:pedia)?\s+)?(?:article|entry|page)\s+(?:about|called|entitled|named|on|titled)"
+    rf"\s+(?P<after>\S.*)$|^the\s+(?!{_KINDS_OF_PAGE}$)"
+    r"(?P<before>\S.*?)\s+(?:article|entry|page)$",
+    re.IGNORECASE,
+)
+
+
+def _the_page_itself(name: str) -> str:
+    """``name`` without the words that only say that it is a page."""
+    said = _THE_PAGE_ON_RE.match(name)
+    return (said["after"] or said["before"]) if said else name
 
 
 def _extract_entry_path_keyworded(query: str, params: Dict[str, Any]) -> None:
@@ -426,6 +477,21 @@ def _extract_entry_path_keyworded(query: str, params: Dict[str, Any]) -> None:
     free-form title like ``United States`` resolves to the canonical
     stored path ``United_States``.
     """
+    # ``What sections does the Biology article have``: the name is in the middle.
+    has = safe_regex_search(
+        r"^\W*(?:what|which)\s+(?:sections?|headings?)\s+(?:does|do)\s+(?:the\s+)?"
+        r"(\S.*?)\s+(?:(?:article|page|entry)\s+)?(?:have|has|contain|include)\W*$",
+        query,
+        re.IGNORECASE,
+    )
+    if has:
+        params["entry_path"] = _strip_quote_pair(has.group(1).strip())
+        return
+    before = safe_regex_search(_NAME_BEFORE_THE_NOUN, query, re.IGNORECASE)
+    if before:
+        params["entry_path"] = _strip_quote_pair(before.group(1).strip())
+        return
+
     # M8: only treat a quote char as a value delimiter when it sits at a token
     # boundary (start/space before the opener, space/end/punct after the
     # closer). Otherwise possessive apostrophes were read as quote delimiters,
@@ -495,7 +561,7 @@ def _extract_entry_path_keyworded(query: str, params: Dict[str, Any]) -> None:
         r"\b(?:"
         r"table\s+of\s+contents|"
         r"structure|outline|sections?|headings?|"
-        r"summary|summarize|summarise|overview|brief|"
+        r"summary|summarize|summarise|overview|brief|tl;?dr|"
         r"toc|contents|links?|references?|related"
         r")\b",
         re.IGNORECASE,
@@ -753,9 +819,23 @@ def _extract_find_by_title(query: str, params: Dict[str, Any]) -> None:
             params["title"] = title
 
 
+# The pages that link to one, as opposed to those it links to.
+_LINKS_TO_IT = (
+    r"(?:(?:back|inbound\s+|incoming\s+)links?\s+(?:for|of|to)|what\s+links\s+to"
+    r"|(?:articles?|entries|entry|pages?)\s+(?:(?:that|which)\s+)?link(?:s|ing)?\s+to)"
+)
+
+
+def _extract_inbound_links(query: str, params: Dict[str, Any]) -> None:
+    said = safe_regex_search(rf"{_LINKS_TO_IT}\s+(.+?)$", query, re.IGNORECASE)
+    name = _strip_quote_pair(said.group(1).strip().rstrip("?.")) if said else ""
+    if name:
+        params["entry_path"] = _the_page_itself(name)
+
+
 def _extract_related(query: str, params: Dict[str, Any]) -> None:
     m = safe_regex_search(
-        r"(?:related\s+to|linking\s+to|links\s+(?:to|from))\s+(.+?)$",
+        r"(?:related\s+to|links\s+(?:to|from))\s+(.+?)$",
         query,
         re.IGNORECASE,
     )
@@ -856,6 +936,8 @@ def _extract_tell_me_about(query: str, params: Dict[str, Any]) -> None:
     # → disambiguation to articles titled "Tell Me About Tomorrow").
     # The caller (simple_tools) checks for empty topic and surfaces a
     # ``Topic Required`` error.
+    # "What is a black hole? How does it form?" is about the first.
+    query = safe_regex_sub(r"(?<=\w)\?\s+(?=\w)[\s\S]*$", "", query)
     asked = asks_about(query)
     m = (
         None
@@ -865,8 +947,8 @@ def _extract_tell_me_about(query: str, params: Dict[str, Any]) -> None:
             r"tell\s+me\s+about\b|"
             r"show\s+me\s+(?:everything|all|more)\s+(?:about|on)\b|"
             r"everything\s+(?:about|on)\b|"
-            r"who\s+(?:is|was|are|were)\b|"
-            r"what\s+(?:is|are|was|were)\b|"
+            r"who(?:\s+(?:is|was|are|were)|['’]s)\b|"
+            r"what(?:\s+(?:is|are|was|were)|['’]s)\b|"
             r"describe\b|"
             r"explain\b|"
             rf"{_LOOK_UP}|"
@@ -879,7 +961,8 @@ def _extract_tell_me_about(query: str, params: Dict[str, Any]) -> None:
         )
     )
     if asked:
-        topic = asked.rstrip("?.,;:! ")
+        topic = re.sub(_IN_HERE, "", asked, flags=re.IGNORECASE)
+        topic = topic.rstrip("?.,;:! ")
     elif m:
         topic = m.group(2).strip().rstrip("?.,;:!")
     else:
@@ -920,6 +1003,7 @@ def _extract_tell_me_about(query: str, params: Dict[str, Any]) -> None:
             topic,
             flags=re.IGNORECASE,
         ).strip()
+        topic = safe_regex_sub(_FOR_WHOM, "", topic, flags=re.IGNORECASE).strip()
         topic = safe_regex_sub(
             r"\s+(?:if\s+you\s+(?:could|would|will|can)"
             r"|(?:could|would|will|can)\s+you)\s*$",
@@ -988,7 +1072,7 @@ def _extract_tell_me_about(query: str, params: Dict[str, Any]) -> None:
     # instead of the quoted form, which is a cleaner search input.
     topic = _strip_quote_pair(topic)
     topic = _normalize_url_topic(topic)
-    params["topic"] = topic
+    params["topic"] = _the_page_itself(topic)
 
 
 def _trim_entry_token(token: str) -> str:
@@ -1058,6 +1142,13 @@ def _extract_get_zim_entries(query: str, params: Dict[str, Any]) -> None:
 
 
 def _extract_get_section(query: str, params: Dict[str, Any]) -> None:
+    """The section asked for, and the page it is on, by its name alone."""
+    _extract_section_and_page(query, params)
+    if params.get("entry_path"):
+        params["entry_path"] = _the_page_itself(params["entry_path"])
+
+
+def _extract_section_and_page(query: str, params: Dict[str, Any]) -> None:
     """Extract ``section_name`` and ``entry_path`` from a section query.
 
     Examples:
@@ -1287,7 +1378,7 @@ _PARAM_EXTRACTORS = {
     "related": _extract_related,
     # Same shape as ``related``: the topic/entry path trails the direction
     # phrase, so the existing extractor handles it unchanged.
-    "inbound_links": _extract_related,
+    "inbound_links": _extract_inbound_links,
     "get_zim_entries": _extract_get_zim_entries,
     "get_section": _extract_get_section,
     "metadata": _extract_metadata,
@@ -1323,18 +1414,21 @@ class IntentParser:
         # is a modifier (``file format``, ``file size``) — ``what file
         # format do climate models use`` answered with the ZIM file list.
         (
-            r"\b(?:(?:list|show|available|get)\s+(?:files|zim|archives?)"
+            r"\b(?:(?:list|show|available|get)\s+(?:zim|archives?)"
             r"|what\s+(?:zim|archives?))\b",
             "list_files",
             0.95,
             10,
         ),
         # With words in between, only when nothing follows that narrows it:
-        # ``show me the archives of the Vatican`` is a topic.
+        # ``show me the archives of the Vatican`` is a topic, and so is ``how
+        # to list files in a directory``.
+        (r"^\W*available\s+files\W*$", "list_files", 0.95, 10),
         (
             rf"\b(?:list|show|what|which|get)\s+{_ALL_THE}"
             r"(?:\.?zim\s+)?(?:files|zims|archives)\s*"
-            r"(?:$|[?.!]|(?:are\s+)?(?:there|here|loaded|available|installed)\b"
+            r"(?:$|[?.!]|,?\s*please\b"
+            r"|(?:are\s+)?(?:there|here|loaded|available|installed)\b"
             r"|(?:(?:do|can)\s+)?(?:you|we|i)\s+(?:have|search|ask|use|read|see)\b)",
             "list_files",
             0.95,
@@ -1452,7 +1546,7 @@ class IntentParser:
         # still works.
         (
             _KEYWORD_COMMAND_LEAD
-            + r"(summary|summarize|summarise|overview|brief)\s*(of|for)?\b",
+            + r"(summary|summarize|summarise|overview|brief|tl;?dr)\s*(of|for)?\b",
             "summary",
             0.9,
             9,
@@ -1475,7 +1569,10 @@ class IntentParser:
             r"^\s*(?:(?:please|can you|could you)\s+)?"
             r"(?:show|view|display|open|see|get|fetch|retrieve|download)\s+"
             r"(?:me\s+)?(?:the\s+)?(?:(?:image|picture|photo|file)\s+)?"
-            rf"{_IMAGE_NAME}",
+            # ``Open image.jpg in python`` asks how to.
+            rf"{_IMAGE_NAME}"
+            r"(?=\W*(?:please\W*)?$|\s+(?:from|in|of)\s+(?:\S+\.zim\b"
+            r"|(?:this|the|that)\s+(?:archive|zim|file|page|article)\b))",
             "binary",
             0.95,
             10,
@@ -1532,6 +1629,7 @@ class IntentParser:
             0.75,
             5,
         ),
+        (_NAME_BEFORE_THE_NOUN, "get_article", 0.75, 5),
         # search_all - very specific
         (
             # ``(\.?zim\s+)?`` lets ``zim``/``.zim`` qualify the head noun
@@ -1553,8 +1651,8 @@ class IntentParser:
         ),
         # find_by_title - moderately specific
         (
-            r"\b(find|locate|resolve)\s+(article|entry|page)?"
-            r"\s*(titled|named|called)\b",
+            r"\b(?:(find|locate|resolve)\s+(article|entry|page)?"
+            r"|is\s+there\s+an?\s+(?:article|entry|page))\s*(titled|named|called)\b",
             "find_by_title",
             0.9,
             8,
@@ -1568,10 +1666,7 @@ class IntentParser:
         # so these beat ``related`` (8) and ``links`` (7); ``what links from``
         # deliberately stays outbound below.
         (
-            r"\b(backlinks?\s+(for|to)|inbound\s+links?\s+(to|for)"
-            r"|what\s+links\s+(to|here)"
-            r"|wh(ich|at)\s+articles?\s+link\s+to"
-            r"|articles?\s+linking\s+to)\b",
+            rf"\b({_LINKS_TO_IT}|what\s+links\s+here)\b",
             "inbound_links",
             0.92,
             10,
@@ -1606,8 +1701,8 @@ class IntentParser:
             r"\b(tell\s+me\s+about|"
             r"show\s+me\s+(everything|all|more)\s+(about|on)|"
             r"everything\s+(about|on)|"
-            r"who\s+(is|was|are|were)|"
-            r"what\s+(is|are|was|were)|"
+            r"who(\s+(is|was|are|were)|['’]s)|"
+            r"what(\s+(is|are|was|were)|['’]s)|"
             r"describe|explain|"
             r"info(rmation)?\s+(about|on))\b",
             "tell_me_about",
@@ -2936,7 +3031,8 @@ class IntentParser:
         re.IGNORECASE,
     )
     _POSSESSIVE_RE = re.compile(
-        r"^(?P<entity>\w+)'s\s+(?P<attr>\w+)$",
+        r"^(?!(?:what|who|where|how|when|that|there|here|it|he|she|let)'s)"
+        r"(?P<entity>\w+)'s\s+(?P<attr>\w+)$",
         re.IGNORECASE,
     )
 
@@ -2949,6 +3045,8 @@ class IntentParser:
     _DECOMPOSE_SKIP_ATTRS: frozenset[str] = frozenset(
         {
             # Structure/TOC intent keywords (INTENT_PATTERNS, specificity 8–10)
+            "backlink",
+            "backlinks",
             "structure",
             "outline",
             "sections",
@@ -3035,6 +3133,10 @@ class IntentParser:
             return query, None
         # Guard 2 (post-b1 P1-D3): suppress decomposition when the
         # full query is itself a canonical title.
-        if title_probe is not None and title_probe(query):
+        # "Battle of Hastings 1066" is one with the year behind it.
+        name = query.rstrip(" ?.!")
+        if title_probe is not None and (
+            title_probe(name) or title_probe(name.rstrip("0123456789 "))
+        ):
             return query, None
         return f"{entity} {attr}", {"entity": entity, "attribute": attr}

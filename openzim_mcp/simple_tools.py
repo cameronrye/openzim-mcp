@@ -13,6 +13,7 @@ import json
 import logging
 import re
 import threading
+import time
 import unicodedata
 from collections import Counter
 from contextlib import ExitStack
@@ -46,12 +47,20 @@ from .intent_parser import (
     asks_about,
     safe_regex_sub,
 )
-from .library import listing_asked, term_asked
+from .library import (
+    listing_asked,
+    share_said,
+    shortened,
+    subject_words,
+    term_asked,
+)
 from .library_routing import Choice, _LibraryRoutingMixin, ask_for_the_term, ask_instead
 from .linkgraph.reader import LinkGraphUnavailable
+from .map_questions import parse_map_question
 from .meta import build_meta, format_footer, remeasure
 from .onboarding import acquisition_hint_markdown
 from .pagination import archive_identity
+from .question_words import search_words, without_a_greeting
 from .rerank import _INFO_LEVEL_TELEMETRY_EVENTS, _RERANK_STATE_VAR, _RerankMixin
 from .responses import ToolErrorPayload, tool_error
 from .security import sanitize_context_for_error, sanitize_control_chars
@@ -67,6 +76,7 @@ from .title_promotion import (
 )
 from .tool_schemas import (
     SearchAllResponse,
+    SearchHit,
     SearchResponse,
     SynthesizeResponse,
 )
@@ -237,6 +247,25 @@ _READS_LIKE_A_COMMAND = frozenset(
     "binary get_section links related search structure suggestions summary toc".split()
 )
 _MOST_WORDS_IN_A_TITLE = 8
+# A look through a large library on a slow disk takes that long on its own.
+_MOST_SECONDS_FOR_TITLES = 2.0
+# What an answer begins with may take a fifth of it.
+_MOST_OF_A_BUDGET_FOR_A_LEAD = 5
+_IN_AN_ARCHIVE = re.compile(
+    r"(?:^|\s)(?:in|inside|from|using|within)\s+(?:the\s+)?(?P<file>[\w.\-]+\.zim)"
+    r"(?:\s+(?:archive|file))?(?=$|[\s,:?.!])\s*[,:]?",
+    re.IGNORECASE,
+)
+# What is left of "how many articles are in simple.zim", and the like.
+_ASKS_OF_THE_FILE = re.compile(
+    r"(?:(?:get|show|give\s+me|read|what\s+is)\s+)?(?:the\s+)?metadata"
+    r"|(?:how\s+many|what)\s+(?:articles|entries|pages)\s+are(?:\s+there)?[\s?.]*",
+    re.IGNORECASE,
+)
+# "What's Love Got to Do with It" is a song before it is a question.
+_WHAT_S = re.compile(r"\W*wh(?:at|o)['’]s\s", re.IGNORECASE)
+# How much of a topic a title has to say when no page holds all of its words.
+_MOST_OF_IT = 0.5
 
 
 class SimpleToolsHandler(
@@ -417,14 +446,36 @@ class SimpleToolsHandler(
         name = query.strip(" ?.!")
         if not 1 < len(name.split()) <= _MOST_WORDS_IN_A_TITLE:
             return False
+        return self._is_a_title(name, self._probe_archive_path(zim_file_path))
+
+    def _is_a_title(self, name: str, only: Optional[str] = None) -> bool:
+        """Whether a page is called ``name``, in ``only`` or in any archive."""
         try:
-            only = self._probe_archive_path(zim_file_path)
             found = self.zim_operations.archives_with(name, only=only)
         except Exception as e:
             logger.debug("could not look for a page called %r: %s", name, e)
             return False
         # The suite's mock operations answer every method with a mock.
         return isinstance(found, list) and bool(found)
+
+    def _build_library_probe(self) -> Optional[Callable[[str], bool]]:
+        """The title probe for a request that names none of several archives.
+
+        Which one it is for is only known later, but "Battle of Hastings" is a
+        title wherever it is one, and not the battle of a town called Hastings.
+        """
+        if len(self._loaded_archive_paths()) < 2:
+            return None
+        known: Dict[str, bool] = {}
+        begun = time.monotonic()
+
+        def probe(name: str) -> bool:
+            if name not in known:
+                late = time.monotonic() - begun > _MOST_SECONDS_FOR_TITLES
+                known[name] = not late and self._is_a_title(name)
+            return known[name]
+
+        return probe
 
     def _list_to_show(self, query: str, zim_file_path: Optional[str]) -> Optional[str]:
         """What to list, when the front page of an archive has that list."""
@@ -455,7 +506,7 @@ class SimpleToolsHandler(
         if term_asked(query):
             topic = str(params.get("topic") or "")
             names += [topic, re.sub(r"^the\s+", "", topic, flags=re.IGNORECASE)]
-        elif not asks_about(query):
+        elif not (asks_about(query) or _WHAT_S.match(query)):
             return None
         for name in dict.fromkeys(names):
             if self._names_a_page(name, zim_file_path):
@@ -487,7 +538,9 @@ class SimpleToolsHandler(
             # probe whenever the caller omitted the path — the
             # documented-as-recommended pattern.
             probe_path = self._probe_archive_path(zim_file_path)
-            title_probe = self._build_title_probe(probe_path)
+            title_probe = (
+                self._build_title_probe(probe_path) or self._build_library_probe()
+            )
             after_lower = IntentParser._normalize_topic_case(query)
             after_misspell = IntentParser._apply_misspelling_map(
                 after_lower, title_probe=title_probe
@@ -740,6 +793,9 @@ class SimpleToolsHandler(
             (synthesize=True) or ToolErrorPayload on error.
         """
         options = options or {}
+        query = without_a_greeting(query) if query else query
+        if query and not zim_file_path:
+            query, zim_file_path = self._archive_named_in(query)
         # D10: decode the optional ``cursor`` and project its ``o``
         # (offset) into ``options["offset"]`` so downstream handlers —
         # all of which still take integer offsets — keep working
@@ -1021,7 +1077,9 @@ class SimpleToolsHandler(
                 if not zim_file_path:
                     zim_file_path = self._auto_select_zim_file()
                 if not zim_file_path:
-                    choice = self._choose_archive(query, intent, params, options)
+                    choice = self._choose_archive(
+                        query, intent, params, options, unsure=confidence <= 0.5
+                    )
                 if choice and choice.answer:
                     self._track("library_without_a_clear_match")
                     return self._finalize_compact_response(
@@ -1033,6 +1091,7 @@ class SimpleToolsHandler(
                         handler_reason=None,
                         handler_suggestions=None,
                         server_authored=choice.server_authored,
+                        names_pages=True,
                     )
                 if choice:
                     self._track("library_archive_chosen")
@@ -1076,18 +1135,24 @@ class SimpleToolsHandler(
             multi_entity_warning = self._multi_entity_chain_guidance(
                 intent, params, zim_file_path
             )
-            if multi_entity_warning is not None:
-                self._track("multi_entity_chain_rejected")
-                return multi_entity_warning
-
-            self._restore_typed_addresses(query, zim_file_path, params)
-
             # Issue #524: a map archive answers "hospitals near X" and
             # "where is X" from its tiles. A map answer pages by ``offset`` and
             # mints no cursor, so a cursor belongs to some other call: the
             # handler decides what it is worth.
+            for_a_map = intent in ("search", "tell_me_about") and not options.get(
+                "cursor"
+            )
             map_answer: Optional[_HandlerResult] = None
-            if intent in ("search", "tell_me_about") and not options.get("cursor"):
+            if multi_entity_warning is not None:
+                # "From 35.9, 14.5 to 35.8, 14.4" has the commas of a chain.
+                if for_a_map and parse_map_question(query):
+                    map_answer = self._map_answer(query, zim_file_path, params, options)
+                if map_answer is None:
+                    self._track("multi_entity_chain_rejected")
+                    return multi_entity_warning
+
+            self._restore_typed_addresses(query, zim_file_path, params)
+            if for_a_map and map_answer is None:
                 map_answer = self._map_answer(query, zim_file_path, params, options)
             raw: Union[str, _HandlerResult, ToolErrorPayload]
             if map_answer is not None:
@@ -1280,6 +1345,7 @@ class SimpleToolsHandler(
         server_authored: bool = False,
         refit: Optional[Callable[[int], Optional[str]]] = None,
         lead: str = "",
+        names_pages: bool = False,
     ) -> str:
         """Apply the compact-mode post-processing pipeline to a handler result:
         link-strip, snippet-truncate, low-confidence note, intent/rerank
@@ -1291,6 +1357,9 @@ class SimpleToolsHandler(
 
         ``lead`` goes in front of the result once that is capped: it says which
         archive answered, and some results only cut well as a whole.
+
+        ``names_pages`` says that the result lists what archives call their
+        pages, whatever the intent.
         """
         result = (
             self._shape_compact_body(result, intent=intent, options=options)
@@ -1342,12 +1411,14 @@ class SimpleToolsHandler(
             # assistant. The footer names the original size so the
             # LLM knows it's seeing a tail.
             budget = self._resolve_compact_budget(options.get("compact_budget"))
+            if len(lead) > budget // _MOST_OF_A_BUDGET_FOR_A_LEAD:
+                lead = shortened(lead)
             # Reserve room for the prompt-injection fence so its
             # closing tag is never cut by the cap. A server-authored body
             # (see ``_HandlerResult``) carries no archive text to fence.
             will_wrap = (
-                intent in self._PROMPT_INJECTION_FENCE_INTENTS and not server_authored
-            )
+                names_pages or intent in self._PROMPT_INJECTION_FENCE_INTENTS
+            ) and not server_authored
             effective_budget = (
                 budget - self._CONTENT_FENCE_OVERHEAD if will_wrap else budget
             )
@@ -1800,6 +1871,7 @@ class SimpleToolsHandler(
             "filtered_search",
             "search_all",
             "suggestions",
+            "find_by_title",
         }
     )
 
@@ -2631,7 +2703,6 @@ class SimpleToolsHandler(
                 zim_file_path,
                 entry_path,
                 options.get("max_words", 200),
-                compact=options.get("compact", False),
             )
         except OpenZimMcpArchivePathError:
             # Archive-level failure (missing file, not a ZIM, unresolvable):
@@ -3294,9 +3365,7 @@ class SimpleToolsHandler(
                     offset,
                 ),
             )
-            payload = self._maybe_rerank_compact(
-                payload=payload, query=search_query, limit=limit
-            )
+            payload = self._maybe_rerank_compact(payload=payload, query=search_query)
             # SearchWithFiltersResponse has the same core keys as SearchResponse
             # (query, total, page_info, results, done, next_cursor) so the
             # text formatter accepts it structurally.
@@ -3605,7 +3674,6 @@ class SimpleToolsHandler(
                 self._maybe_rerank_compact(
                     payload=cast(Dict[str, Any], payload),
                     query=search_query,
-                    limit=limit,
                 )
                 meta = payload.get("_meta", {})
                 # Post-v2.0.5 D-L: inject a cross-intent
@@ -3662,7 +3730,6 @@ class SimpleToolsHandler(
                 self._maybe_rerank_compact(
                     payload=cast(Dict[str, Any], payload),
                     query=search_query,
-                    limit=limit,
                 ),
             )
             # Non-empty results: render via the legacy text formatter so the
@@ -3811,9 +3878,11 @@ class SimpleToolsHandler(
         # Sweep follow-up: the canonical variant refuses a
         # ``Foo_(disambiguation)`` twin at rank 1, so the splice still
         # probes for (and promotes) the canonical ``Foo``.
-        if is_strong_canonical_title_match(search_query, top_path, top_title):
+        # "Where is Valletta" asks for the page of that name.
+        named = search_words(search_query).rstrip("?!. ")
+        if is_strong_canonical_title_match(named, top_path, top_title):
             return payload
-        promoted = find_title_match(self.zim_operations, zim_file_path, search_query)
+        promoted = find_title_match(self.zim_operations, zim_file_path, named)
         if promoted is None:
             return payload
         promoted_path = promoted["path"]
@@ -3985,6 +4054,11 @@ class SimpleToolsHandler(
         # on Wikipedia, so the normalisation is lossless.
         if "_" in topic:
             topic = topic.replace("_", " ").strip()
+        without_the = re.sub(r"^the\s+", "", topic, flags=re.IGNORECASE)
+        if without_the != topic and self.zim_operations.says_little(
+            topic, without_the, zim_file_path
+        ):
+            topic = without_the
         explicit_disambig = self._try_explicit_disambig_page(
             topic, zim_file_path, options
         )
@@ -4259,6 +4333,12 @@ class SimpleToolsHandler(
             )
 
         results = payload.get("results", []) if isinstance(payload, dict) else []
+        if not results and not offset:
+            # No page holds every word, but one may be called what it is about.
+            named = self._promote_topic_via_title_index(zim_file_path, topic)
+            title = str(named.get("title") or "") if named else ""
+            if named and share_said(subject_words(topic), title) >= _MOST_OF_IT:
+                results = [cast(SearchHit, named)]
         if not results:
             return self._swap_tell_me_about_recovery_hint(
                 self.zim_operations.search_zim_file(
@@ -4466,6 +4546,13 @@ class SimpleToolsHandler(
         # multiple token-equality matches (e.g. ``Apollo`` AND
         # ``Apollo (disambiguation)``), so this rule sees more than
         # one canonical and returns None to let the disambig render.
+        if canonical_match is None:
+            named = self._without_shorter_names(
+                topic, cast(List[Dict[str, Any]], strong_matches)
+            )
+            if len(named) == 1 < len(strong_matches):
+                canonical_match = named[0]
+            strong_matches = named
         if canonical_match is None:
             canonical_match = self._auto_pick_canonical_over_extends_topic(
                 topic, cast(List[Dict[str, Any]], strong_matches)
@@ -5792,6 +5879,22 @@ class SimpleToolsHandler(
         r"(?:\s+(?:archive|file|zim))?\s+for\s+(?P<terms>\S.*)$",
         re.IGNORECASE | re.DOTALL,
     )
+
+    def _archive_named_in(self, query: str) -> Tuple[str, Optional[str]]:
+        """``query`` without "in simple.zim", and the path of that archive.
+
+        Only for the file name of a loaded archive, so what is asked of another
+        still says which one was meant.
+        """
+        named = _IN_AN_ARCHIVE.search(query)
+        path = self._resolve_zim_path(named["file"]) if named else None
+        if not named or not path:
+            return query, None
+        rest = " ".join((query[: named.start()], query[named.end() :])).strip()
+        rest = without_a_greeting(rest)
+        if _ASKS_OF_THE_FILE.fullmatch(rest):
+            rest = f"metadata for {named['file']}"
+        return (rest, path) if rest else (query, None)
 
     def _apply_search_archive_hint(
         self, params: Dict[str, Any], *, explicit_path: Optional[str] = None

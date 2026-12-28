@@ -967,7 +967,7 @@ class TestP3D1FilteredSearchNamespaceContract:
         )
         # Must NOT raise KeyError.
         out = _format_filtered_response(
-            "Berlin", _format_filter_text("C", None), results, scan, 1, 0, 10
+            "Berlin", _format_filter_text("C", None), results, scan, 1, 0
         )
         assert "Berlin" in out
         # Fall-back namespace label reflects the active filter.

@@ -19,26 +19,26 @@ from openzim_mcp.title_promotion import iter_query_windows
 def test_iter_query_windows_yields_non_trailing_windows_longest_first():
     """For a 5-token query, yields non-trailing 4-windows, then non-
     trailing 3-windows, etc., in decreasing length order."""
-    windows = list(iter_query_windows("a b c d e"))
-    # 4-windows (excluding the trailing "b c d e"):
-    #   ["a b c d"]
-    # 3-windows (excluding the trailing "c d e"):
-    #   ["a b c", "b c d"]
-    # 2-windows (excluding the trailing "d e"):
-    #   ["a b", "b c", "c d"]
-    # 1-windows (excluding the trailing "e"):
-    #   ["a", "b", "c", "d"]
+    windows = list(iter_query_windows("v w x y z"))
+    # 4-windows (excluding the trailing "w x y z"):
+    #   ["v w x y"]
+    # 3-windows (excluding the trailing "x y z"):
+    #   ["v w x", "w x y"]
+    # 2-windows (excluding the trailing "y z"):
+    #   ["v w", "w x", "x y"]
+    # 1-windows (excluding the trailing "z"):
+    #   ["v", "w", "x", "y"]
     assert windows == [
-        "a b c d",
-        "a b c",
-        "b c d",
-        "a b",
-        "b c",
-        "c d",
-        "a",
-        "b",
-        "c",
-        "d",
+        "v w x y",
+        "v w x",
+        "w x y",
+        "v w",
+        "w x",
+        "x y",
+        "v",
+        "w",
+        "x",
+        "y",
     ]
 
 
@@ -82,3 +82,15 @@ def test_iter_query_windows_lowercases():
     windows = list(iter_query_windows("Big Rapids Michigan Tourism"))
     # 4 tokens, length 3 non-trailing window: "Big Rapids Michigan"
     assert "big rapids michigan" in windows
+
+
+def test_iter_query_windows_leaves_out_what_names_nothing():
+    """There are pages called "A" and "2020", and no longer request is for them."""
+    windows = list(iter_query_windows("what is a volcano 2020 report"))
+    assert "volcano" in windows and "volcano 2020" in windows
+    assert not {"what is a", "is a", "a", "what", "2020"} & set(windows)
+
+
+def test_iter_query_windows_a_number_comes_last_of_all():
+    """Where nothing else is a page, the year is still better than none."""
+    assert list(iter_query_windows("battle of hastings 1066"))[-1] == "1066"

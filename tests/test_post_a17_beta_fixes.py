@@ -276,9 +276,11 @@ class TestP1D2UnicodeTailTokenisation:
         ]
 
     def test_digits_still_tokenise(self) -> None:
-        # Regression guard: numeric tokens still form their own tokens.
-        tails = list(iter_query_tails("Apollo 11"))
-        assert tails == ["apollo 11", "11"]
+        # Regression guard: numeric tokens still form their own tokens. A
+        # number behind a name only says which one, so it is no tail itself.
+        assert list(iter_query_tails("Apollo 11")) == ["apollo 11"]
+        assert list(iter_query_tails("11")) == ["11"]
+        assert list(iter_query_tails("11 Apollo")) == ["11 apollo", "apollo"]
 
     def test_pass2_empty_topic_returns_no_tails(self) -> None:
         # Pass-2 defensive: empty / whitespace topic must not yield

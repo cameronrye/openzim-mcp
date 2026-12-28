@@ -13,7 +13,6 @@ behaviour is validated end-to-end against libzim, not against a mock that
 might paper over the bug.
 """
 
-import json
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -84,8 +83,8 @@ class TestFindEntryByTitleCaseInsensitiveFastPath:
         climate_zim_path: Path,
     ):
         """A lowercased title must still resolve via the fast path."""
-        out = json.loads(
-            ops_for_climate.find_entry_by_title(str(climate_zim_path), "climate change")
+        out = ops_for_climate.find_entry_by_title_data(
+            str(climate_zim_path), "climate change"
         )
         assert out["fast_path_hit"] is True, out
         # Top result must be the canonical entry, scored 1.0.
@@ -106,8 +105,8 @@ class TestFindEntryByTitleCaseInsensitiveFastPath:
         climate_zim_path: Path,
     ):
         """An uppercased title must also resolve via the fast path."""
-        out = json.loads(
-            ops_for_climate.find_entry_by_title(str(climate_zim_path), "CLIMATE CHANGE")
+        out = ops_for_climate.find_entry_by_title_data(
+            str(climate_zim_path), "CLIMATE CHANGE"
         )
         assert out["fast_path_hit"] is True, out
         assert abs(out["results"][0]["score"] - 1.0) < _SCORE_EPS
@@ -128,10 +127,8 @@ class TestFindEntryByTitleScoring:
         """
         # 'climat' (truncated) forces a suggestion search rather than a fast
         # path hit; results are ranked by libzim's suggestion ordering.
-        out = json.loads(
-            ops_for_climate.find_entry_by_title(
-                str(climate_zim_path), "climat", limit=10
-            )
+        out = ops_for_climate.find_entry_by_title_data(
+            str(climate_zim_path), "climat", limit=10
         )
         scores = [r["score"] for r in out["results"]]
         assert len(scores) >= 2, out
@@ -166,10 +163,8 @@ class TestFindEntryByTitleScoring:
         Regression guard for the legacy bug where every result carried the
         same hardcoded ``0.8`` and the field was effectively decorative.
         """
-        out = json.loads(
-            ops_for_climate.find_entry_by_title(
-                str(climate_zim_path), "climat", limit=10
-            )
+        out = ops_for_climate.find_entry_by_title_data(
+            str(climate_zim_path), "climat", limit=10
         )
         results = out["results"]
         if len(results) < 2:

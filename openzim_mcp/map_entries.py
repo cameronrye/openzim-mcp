@@ -80,6 +80,10 @@ _ROADS = {
         for name in ("primary", "secondary", "service", "tertiary", "trunk")
     },
 }
+ROADS = frozenset(_ROADS.values()) | frozenset(
+    "bridleway busway cycleway footway motorway path pedestrian raceway steps "
+    "track".split()
+)
 
 _PLACE_PREFIX = "search/"
 _PLACE_LINK_RE = re.compile(

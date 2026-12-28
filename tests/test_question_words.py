@@ -16,7 +16,8 @@ from typing import Any, Dict, List
 import pytest
 from libzim.writer import Creator
 
-from openzim_mcp.question_words import search_words
+from openzim_mcp.library import subject_words
+from openzim_mcp.question_words import names_in, search_words
 from openzim_mcp.zim_operations import zim_archive
 from tests.conftest_v2_fixtures import _HtmlItem, make_zim_ops
 
@@ -255,3 +256,71 @@ class TestSearchingARealIndex:
         rows = [{"path": "howto/logging", "title": "How to log"}]
         assert _all_results_weakly_match(rows, "how do I read a csv file")
         assert not _all_results_weakly_match(rows, "how do I start logging")
+
+
+class TestSmallWordsThatAreNames:
+    @pytest.mark.parametrize(
+        ("query", "words"),
+        [
+            ("when was Will Rogers born", "Will Rogers born"),
+            ("who played Doctor Who", "played Doctor Who"),
+            ("who played doctor who", "played doctor who"),
+            ('who sang "Let It Be"', 'sang "Let It Be"'),
+            ("who sang “What Is Love”?", "sang “What Is Love”?"),
+            ("who wrote 'As You Like It'", "wrote 'As You Like It'"),
+            ("what is vitamin a", "vitamin a"),
+            ("what is hepatitis a?", "hepatitis a?"),
+            ("what causes vitamin a deficiency", "causes vitamin a deficiency"),
+            ("what is a group a streptococcus", "group a streptococcus"),
+            ("who are The Guess Who", "The Guess Who"),
+        ],
+    )
+    def test_stay(self, query: str, words: str) -> None:
+        assert search_words(query) == words
+
+    @pytest.mark.parametrize(
+        ("query", "words"),
+        [
+            # Every word has a capital, so none of them says anything.
+            ("Who Was The First President", "First President"),
+            ("What Is A Black Hole", "Black Hole"),
+            ("Where is it? What does The museum cost", None),
+            ("what's a cat's 'purr' and why do they do it", None),
+            ('what is a "', None),
+        ],
+    )
+    def test_a_capital_or_a_mark_may_mean_nothing(self, query: str, words: Any) -> None:
+        found = search_words(query)
+        assert found == words if words else found
+
+    @pytest.mark.parametrize(
+        ("query", "names"),
+        [
+            ("black holes. What are they", ""),
+            ("it was you and I who", ""),
+            ("A", ""),
+            ("WHAT IS A NOUN", "WHAT IS NOUN"),
+            ("who has the a", ""),
+            ("what is type a", "a"),
+            ("is it Will or I", "Will"),
+            ("they said I WILL", "WILL"),
+        ],
+    )
+    def test_which_words_are_names(self, query: str, names: str) -> None:
+        words = query.split()
+        marked = zip(words, names_in(words))
+        assert " ".join(word for word, is_name in marked if is_name) == names
+
+    @pytest.mark.parametrize(
+        ("query", "words"),
+        [
+            ("members of The Who", ["member", "the", "who"]),
+            ('who sang "Let It Be"', ["sang", "let", "it", "be"]),
+            ("when was Will Rogers born", ["will", "roger", "born"]),
+            ("what is vitamin a", ["vitamin", "a"]),
+            ("what is a cat", ["cat"]),
+            ("the history of a town", ["histor", "town"]),
+        ],
+    )
+    def test_what_it_is_about(self, query: str, words: List[str]) -> None:
+        assert subject_words(query) == words

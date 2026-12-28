@@ -213,9 +213,6 @@ class _OutboundLinkBuckets(NamedTuple):
     anchor_count: int
     """In-page ``#fragment`` links dropped from ``internal``."""
 
-    folded_targets: set[str]
-    """Entry paths of media rows that absorbed a same-target anchor."""
-
     def for_kind(self, kind: str) -> List[Any]:
         if kind == "internal":
             return self.internal
@@ -565,18 +562,9 @@ class _StructureMixin:
         archive: Archive,
         entry_path: str,
         *,
-        validated_path: "Optional[Path]" = None,
+        validated_path: Path,
     ) -> "ArticleStructureResponse":
         """Extract structure from article content via bundle."""
-        if validated_path is None:
-            # Falling back to Path(entry_path) makes the bundle cache key
-            # archive-agnostic — the same key collides across every ZIM
-            # whose archive holds this entry path. Require the caller to
-            # pass the resolved archive path so bundles stay archive-bound.
-            raise OpenZimMcpValidationError(
-                "_extract_article_structure_data requires validated_path"
-            )
-
         try:
             bundle = self._build_bundle(
                 archive, entry_path, validated_path=validated_path
@@ -788,14 +776,12 @@ class _StructureMixin:
         }
         cross_article_internal: List[Any] = []
         anchor_wrapped_assets: List[Any] = []
-        folded_targets: set[str] = set()
         for lk in non_anchor_internal:
             if isinstance(lk, dict) and self._is_non_article_target(
                 str(lk.get("url", ""))
             ):
                 target = self._media_target(lk, entry_path)
                 if target and target in media_targets:
-                    folded_targets.add(target)
                     continue
                 anchor_wrapped_assets.append({**lk, "type": "asset"})
             else:
@@ -811,7 +797,6 @@ class _StructureMixin:
             external=external_rows,
             media=media_rows + anchor_wrapped_assets,
             anchor_count=anchor_count,
-            folded_targets=folded_targets,
         )
 
     def _resolve_page_paths(
@@ -819,7 +804,6 @@ class _StructureMixin:
         archive: Any,
         kind: str,
         page: List[Any],
-        folded_targets: set[str],
         entry_path: str,
     ) -> List[Any]:
         """Attach a fetchable ``path`` to the rows of ``page`` that earn one.
@@ -839,8 +823,6 @@ class _StructureMixin:
         which a client cannot code against. ``_with_resolved_path`` returns
         the row untouched when the href names no entry (an off-archive
         ``https://`` image, a data URI), so external rows are unaffected.
-        ``folded_targets`` is no longer consulted here; it stays a parameter
-        because the bucket builder computes it for the caller anyway.
         """
         if kind in ("internal", "media"):
             return [self._with_resolved_path(archive, lk, entry_path) for lk in page]
@@ -908,7 +890,6 @@ class _StructureMixin:
                     archive,
                     kind,
                     all_links_for_kind[offset : offset + limit],
-                    buckets.folded_targets,
                     bundle["entry_path"],
                 )
             returned_count = len(page)
@@ -1089,17 +1070,9 @@ class _StructureMixin:
         archive: Archive,
         entry_path: str,
         *,
-        validated_path: "Optional[Path]" = None,
+        validated_path: Path,
     ) -> "TableOfContentsResponse":
         """Extract hierarchical table of contents from article via bundle."""
-        if validated_path is None:
-            # Same archive-binding requirement as
-            # _extract_article_structure_data — without a real archive
-            # path the bundle cache collides cross-archive.
-            raise OpenZimMcpValidationError(
-                "_extract_table_of_contents_data requires validated_path"
-            )
-
         try:
             bundle = self._build_bundle(
                 archive, entry_path, validated_path=validated_path

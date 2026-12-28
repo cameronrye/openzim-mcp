@@ -35,9 +35,11 @@ from .title_promotion import (
     accept_tail_promotion,
     find_title_match,
     has_apostrophe_possessive,
+    has_that_name,
     iter_query_tails,
     iter_query_windows,
     passes_z4,
+    singular_forms,
 )
 
 # Preserve the pre-extraction log-record ``name`` field so the operator-
@@ -202,6 +204,11 @@ def promote_topic_via_title_index(
         and _passes_z4(promoted)
     ):
         return promoted
+
+    for one in singular_forms(topic):
+        promoted = find_title_match(zim_operations, zim_file_path, one)
+        if promoted is not None and has_that_name(promoted, one):
+            return promoted
 
     # Pass 1: strict 1.0-score gate across every trailing tail.
     # Prefer an exact title match on any tail (even a short one)

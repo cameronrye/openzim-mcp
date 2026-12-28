@@ -171,6 +171,9 @@ to renew a passport" beats one that only mentions passports. A question about wh
 a word means prefers a dictionary, and one about the way somewhere, or what is
 near a place, goes to a map that covers it, or to a travel guide.
 
+Set `zim_file_path` to ask one archive, or name its file in the question: `what is
+a tide in simplewiki.zim`.
+
 The answer starts with where it is from:
 
 ```text
@@ -182,11 +185,15 @@ From `wikivoyage_en_europe.zim`, the best match of 15 archives. Also in
   four archives to choose from, marked as archive content like any other result.
 - An archive is only called the best match when it fits well, or far better than the
   others.
+- When no page covers all that you asked, the answer says which part it opened a page
+  on, where it can tell: for "rain barrel", that is rain.
 - A request for a page by name (`summary of`, `get article`, `show structure of`,
   `links in` and the like) goes to an archive that has the page. If none has, the
   answer says so.
-- A request about an archive itself, such as `list namespaces`, still needs
-  `zim_file_path`. Without it, you get **No ZIM File Specified** and the names.
+- A request about an archive itself, such as `list namespaces`, still has to say
+  which: set `zim_file_path`, or ask `how many articles are in simplewiki.zim`.
+  Otherwise you get **No ZIM File Specified** and the names.
+- When there is no time to look into all of them, the answer says how many it did.
 - A `cursor` goes back to the archive it came from.
 
 For passages from several archives in one answer, use `synthesize=True`.
@@ -272,8 +279,8 @@ was searched literally.
 `zim_query(synthesize=True, ...)` is a different operation wearing the same
 tool name. Instead of routing to one underlying call, it runs a retrieval
 pipeline across **every** allowed archive and returns a cited briefing. It is
-the only cross-archive answering path in the product, and the only rich
-capability a simple-mode client can reach.
+the only answer put together from several archives at once: without it, a
+question goes to [the one archive that fits it best](#several-archives).
 
 **Read this before using it:** `answer_markdown` is **not generated prose**.
 It is the selected source passages concatenated verbatim, each followed by an
@@ -294,7 +301,7 @@ The pipeline: per-archive search → RRF fusion across archives → passage extr
 | `passages` | `{cite_id, text_markdown, rank, score}` per passage. Dropped in compact mode, which moves `rank`/`score` onto the citations instead |
 | `citations` | `{cite_id, archive, entry_path, title, section_id, section_title, rank, score}` — `entry_path` is what you pass to `zim_get` |
 | `archives_searched` | Which archives actually contributed |
-| `archives_failed` | `{archive, error}` per archive that could not be opened. **Present only when at least one failed** — this is the only cross-archive answering path, so its coverage claim is auditable rather than implied. A failure degrades the briefing rather than refusing it: the answer is still built from the archives that did open |
+| `archives_failed` | `{archive, error}` per archive that could not be opened. **Present only when at least one failed**, so what the briefing says it covers can be checked. A failure degrades the briefing rather than refusing it: the answer is still built from the archives that did open |
 | `fallback_used` | The fusion stage that ordered the hits: `rrf_fusion` (multiple archives) or `xapian_score` (single archive, or fusion unavailable). **Not an error**, and not a reranker signal — the cross-encoder runs after fusion and never changes this field, so the schema's third literal `reranker` is never emitted |
 | `total_chars` / `total_words` | Size of the assembled answer |
 | `considered_articles` / `considered_sections` | Pivot handles for a follow-up turn without re-running the search: the other top hits minus the top passage's own article, and that article's other sections. Only the top passage's article and section are excluded, so lower-ranked cited articles still appear here. Empty when there was no candidate space |
@@ -467,7 +474,10 @@ Every other type, including SVG, AVIF and PDF, comes back as JSON with base64
 Over the size cap you get the description with `truncated: true` and a message
 saying how to raise it. Model APIs also limit the size of one image, often to 5
 or 10 MB once encoded, so lower `max_content_length` if your client passes large
-images on without shrinking them.
+images on without shrinking them. Over HTTP, some clients refuse a reply past
+1 MB, which is an image of about 780 KB: the official Python client is one. Such a
+client needs `max_content_length=750000`, a higher limit (`max_sse_event_size` in
+Python), or stdio.
 
 **Smart retrieval:** if direct path access fails, single-entry mode falls back through a five-step ladder (see [Smart retrieval](/openzim-mcp/docs/smart-retrieval/)); resolved paths are cached. When fallback resolves to a different path, the response carries a `requested_path` key alongside `path`.
 
@@ -484,17 +494,17 @@ Kiwix's OpenStreetMap archives hold vector tiles at `tiles/{z}/{x}/{y}.pbf` and 
 
 | Query | Answer |
 |-------|--------|
-| `where is Valletta`, `where is Republic Street, Victoria` | Its position and the tiles that show it. Works for anything named on the map |
+| `where is Valletta`, `where is Republic Street, Victoria` | Its position and the tiles that show it. Works for anything named on the map. Add the town when a name is common |
 | `what is near Valletta`, `what is near 35.898, 14.512` | Everything named there, nearest first, with distance and direction |
-| `hospitals near Valletta`, `restaurants in Sliema`, `nearest fuel to Mdina` | One kind of place. Everyday words work (petrol stations, churches, places to eat), and so does a name (`Lidl near Mdina`) |
-| `how far is Mdina from Valletta` | Distance and direction in a straight line |
+| `hospitals near Valletta`, `restaurants in Sliema`, `nearest fuel to Mdina` | One kind of place. Everyday words work (petrol stations, churches, places to eat), and so does a name (`Lidl near Mdina`). `hospitals` leaves clinics out: ask for `clinics` |
+| `how far is Mdina from Valletta` | Distance and direction in a straight line. Either end can be a kind of place: `the airport`, `the nearest hospital` |
 | `directions from Valletta to Mdina`, `walk from Sliema to Valletta`, `cycle from Mdina to Rabat` | The way by car, on foot or by bike, turn by turn, with distance and time. Up to 1,000 km by car and 50 km otherwise |
 
 Page through a long answer with `limit` and `offset`.
 
-`zim_search` finds the same things by name (`Lidl`) or by kind (`hospitals near Mdina`). Each hit has `lat` and `lon`, and its `path` is a tile that shows it. On a map that also has articles, those are searched first.
+`zim_search` finds the same things by name (`Lidl`) or by kind (`hospitals near Mdina`). A hit from the map has `lat` and `lon`, and its `path` is a tile that shows it. A town with a page of its own is listed with that page instead. On a map that also has articles, those are searched first.
 
-**The map index.** Looking through a whole map for a name takes an index. A map up to 500 MB is indexed in memory the first time a question needs it, which takes about 1 second for Malta and 20 for Slovenia; a question waits up to 20 seconds and then answers with what it has, saying so. For a larger map, or to skip that wait, run [`openzim-mcp build map-index`](/openzim-mcp/docs/cli-reference/#openzim-mcp-build-map-index--the-map-index) once. Without an index a question can still start from a town, a landmark or coordinates, and looks about 6 km around it, or 100 km for towns, peaks and airports. Searching every archive at once uses an index that is there but never makes one.
+**The map index.** Looking through a whole map for a name takes an index. A map up to 500 MB is indexed in memory the first time a question needs it, which takes about 1 second for Malta and 20 for Slovenia; a question waits up to 20 seconds and then answers with what it has, saying so. It also says so when the index cannot be made, and tries again a minute later. For a larger map, or to skip that wait, run [`openzim-mcp build map-index`](/openzim-mcp/docs/cli-reference/#openzim-mcp-build-map-index--the-map-index) once. Without an index a question can still start from a town that the map labels from far out, a landmark or coordinates. It then looks about 6 km around it, or 100 km for towns and airports. Searching every archive at once uses an index that is there but never makes one.
 
 **A map in the chat.** A chat app that can show [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) is offered one more tool, `zim_map`, in both modes, as long as a map is loaded. It takes the questions above, or just the name of a place, and opens a map in the conversation with the places or the way drawn on it. The model gets the answer as text, as from `zim_query`.
 
@@ -516,6 +526,9 @@ An app that reads the list of tools only when it starts has to be started again 
 What these answers cannot do:
 
 - Directions are worked out from the roads drawn on the map. It has no turn restrictions, speed limits, traffic or closures, so treat them as a good guess and follow the signs.
+- In the middle of a drive longer than about 10 km, only the larger roads are read, from tiles that do not say which are one-way or which are bridges. A street can be missing there, or a turn too many.
+- The server does not know where you are, so `cafes near me` and `where is the nearest hospital` are answered with a request for a place.
+- When two places share a name, say what yours is in or near: `Rabat, Gozo`.
 - `in` a town means near its centre, not inside its boundary.
 - A map lists only what OpenStreetMap has and the archive kept, so "none on this map" does not prove that there are none.
 

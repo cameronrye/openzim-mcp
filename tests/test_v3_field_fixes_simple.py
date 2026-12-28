@@ -28,7 +28,7 @@ from openzim_mcp.mcp_envelope import is_tool_error_envelope
 from openzim_mcp.pagination import Cursor, archive_identity
 from openzim_mcp.security import PathValidator
 from openzim_mcp.simple_tools import IntentParser, SimpleToolsHandler
-from openzim_mcp.title_promotion import _candidate_forms, is_strong_title_match
+from openzim_mcp.title_promotion import _candidate_matchers, is_strong_title_match
 from openzim_mcp.zim_operations import ZimOperations
 
 
@@ -557,14 +557,14 @@ class TestD49CandidateForms:
         ],
     )
     def test_forms(self, candidate: str, forms: List[str]) -> None:
-        assert list(_candidate_forms(candidate)) == forms
+        assert [form for form, _ in _candidate_matchers(candidate)] == forms
 
     def test_whitespace_run_is_linear(self) -> None:
         # 20k spaces kept the old regexes backtracking for tens of seconds;
         # a string split finishes in microseconds.
         pathological = " " * 20_000 + "," + " " * 20_000
         start = time.perf_counter()
-        forms = list(_candidate_forms(pathological))
+        forms = [form for form, _ in _candidate_matchers(pathological)]
         elapsed = time.perf_counter() - start
         assert forms == [pathological, ","]
         assert elapsed < 1.0, f"candidate expansion took {elapsed:.2f}s"

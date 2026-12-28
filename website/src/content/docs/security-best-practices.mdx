@@ -19,7 +19,7 @@ OpenZIM MCP serves offline knowledge archives to MCP clients. The relevant threa
 |--------|------------|
 | Path traversal — read files outside allowed dirs | `PathValidator` regex patterns + `Path.is_relative_to` containment + canonical resolution |
 | TOCTOU symlink swap between path validation and open | `validate_zim_file` re-resolves and re-checks containment immediately before the archive is opened, and hands the caller that re-resolved path |
-| Information disclosure via error messages | Paths in error responses are redacted on all transports. Over HTTP, `zim_health` also masks the PID, the cache file path and `configuration.allowed_directories`. Archive paths stay absolute on every transport — `loaded_archives[].path` and `.directory`, `zim://files`, and the "list available ZIM files" answer — because clients pass them back as `zim_file_path` |
+| Information disclosure via error messages | Paths in error responses are redacted on all transports. Over HTTP, `zim_health` also masks the PID, the cache file path and `configuration.allowed_directories`. Archive paths stay absolute on every transport — `loaded_archives[].path` and `.directory`, `zim://files`, and `list available ZIM files` with `compact=False` — because clients pass them back as `zim_file_path`. The short form of that list has file names only |
 | Unauthenticated network access | HTTP transport requires bearer token unless bound to loopback |
 | Cross-origin browser abuse | CORS allow-list; an entry equal to `*` rejected at startup; no blanket `OPTIONS` exemption — a bare `OPTIONS /mcp` still gets a 401. A genuine preflight (carrying `Origin` and `Access-Control-Request-Method`) from an **allow-listed** origin is answered 200 by the outer CORS layer before auth runs, because browsers never attach `Authorization` to a preflight. Neither path mints a session |
 | Cache poisoning via transient libzim errors | Failed reads do not write to cache |
@@ -174,8 +174,9 @@ between it and the model is the disclaimer sentence asking the model not to obey
 fence as provenance labelling, not as a filter.
 
 **Where it applies.** On every answer of `zim_map` that shows places. Otherwise only on `zim_query`, only when `compact` is on (its default), and only for
-these ten intents: `main_page`, `get_article`, `get_zim_entries`, `tell_me_about`, `summary`,
-`get_section`, `search`, `filtered_search`, `search_all`, `suggestions`.
+these eleven intents: `main_page`, `get_article`, `get_zim_entries`, `tell_me_about`, `summary`,
+`get_section`, `search`, `filtered_search`, `search_all`, `suggestions`, `find_by_title`. A reply
+that offers pages from several archives to choose from is fenced for every intent.
 
 Within those intents, a reply the server wrote entirely itself — the guidance a missing argument
 gets, or a not-found for the path the caller typed — is not fenced: the disclaimer would tell the

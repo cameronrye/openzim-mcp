@@ -82,9 +82,7 @@ def test_rerank_does_not_drop_a_row_from_a_spliced_page() -> None:
         lambda c: -99.0 if c["snippet"] == CANONICAL_TITLE_MATCH_SNIPPET else 1.0
     )
     with patch("openzim_mcp.ml.reranker.BGEReranker.get", return_value=stub):
-        out = handler._maybe_rerank_compact(
-            payload=payload, query=payload["query"], limit=3
-        )
+        out = handler._maybe_rerank_compact(payload=payload, query=payload["query"])
 
     paths = [r["path"] for r in out["results"]]
     assert len(paths) == 4, (
@@ -107,9 +105,7 @@ def test_canonical_row_is_not_scored_against_the_ranked_stream() -> None:
         lambda c: -99.0 if c["snippet"] == CANONICAL_TITLE_MATCH_SNIPPET else 1.0
     )
     with patch("openzim_mcp.ml.reranker.BGEReranker.get", return_value=stub):
-        out = handler._maybe_rerank_compact(
-            payload=payload, query=payload["query"], limit=3
-        )
+        out = handler._maybe_rerank_compact(payload=payload, query=payload["query"])
 
     assert out["results"][0]["path"] == "A/Canonical"
     # The sentinel must never have reached the model as a passage.
@@ -132,9 +128,7 @@ def test_ranked_rows_are_still_reordered() -> None:
         )
     )
     with patch("openzim_mcp.ml.reranker.BGEReranker.get", return_value=stub):
-        out = handler._maybe_rerank_compact(
-            payload=payload, query=payload["query"], limit=3
-        )
+        out = handler._maybe_rerank_compact(payload=payload, query=payload["query"])
 
     paths = [r["path"] for r in out["results"]]
     assert paths == ["A/Canonical", "A/Ranked2", "A/Ranked1", "A/Ranked0"]
@@ -157,9 +151,7 @@ def test_unspliced_page_is_unaffected() -> None:
     }
     stub = _scoring_stub(lambda c: float(c["path"][-1]))
     with patch("openzim_mcp.ml.reranker.BGEReranker.get", return_value=stub):
-        out = handler._maybe_rerank_compact(
-            payload=payload, query=payload["query"], limit=5
-        )
+        out = handler._maybe_rerank_compact(payload=payload, query=payload["query"])
 
     assert [r["path"] for r in out["results"]] == ["P4", "P3", "P2", "P1", "P0"]
 
@@ -189,9 +181,7 @@ def test_rerank_never_caps_a_page_larger_than_the_caller_limit() -> None:
     }
     stub = _scoring_stub(lambda c: float(c["path"][-1]))
     with patch("openzim_mcp.ml.reranker.BGEReranker.get", return_value=stub):
-        out = handler._maybe_rerank_compact(
-            payload=payload, query=payload["query"], limit=3
-        )
+        out = handler._maybe_rerank_compact(payload=payload, query=payload["query"])
 
     assert len(out["results"]) == 5, (
         "rerank cut the page down to the caller's limit; page_info and "
@@ -216,8 +206,6 @@ def test_page_of_only_a_canonical_row_skips_rerank_cleanly() -> None:
     }
     stub = _scoring_stub(lambda c: 1.0)
     with patch("openzim_mcp.ml.reranker.BGEReranker.get", return_value=stub):
-        out = handler._maybe_rerank_compact(
-            payload=payload, query=payload["query"], limit=3
-        )
+        out = handler._maybe_rerank_compact(payload=payload, query=payload["query"])
 
     assert [r["path"] for r in out["results"]] == ["A/Canonical"]

@@ -13,7 +13,7 @@ import sqlite3
 
 # Bump when the layout or the meaning of a row changes. The reader refuses any
 # other version, and the operator builds the file again.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 TAG_UNITS = 100_000
 
 _DDL = """
