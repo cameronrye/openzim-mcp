@@ -5,7 +5,8 @@ finds holds a title and a script, or only a redirect into the app. What was
 said is in a subtitle file, and the description of a video or the place of a
 book is in a JSON record. ``full_page`` builds the page a reader of the app
 would see, as HTML, before anything else looks at it. Sections, summaries,
-links, snippets and citations then work as they do on any page.
+links, snippets and citations then work as they do on any page. A PDF becomes
+a page in the same way.
 
 Nothing here knows about a single archive. A page is recognised by how it is
 written, so ordinary pages cost one look at their own bytes, and a record that
@@ -14,10 +15,12 @@ is missing or damaged leaves the page as it was.
 
 from __future__ import annotations
 
+import ast
 import json
 import logging
 import re
 from collections import Counter
+from functools import lru_cache
 from html import escape
 from posixpath import basename, dirname, join, normpath, relpath
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -27,6 +30,8 @@ from bs4 import BeautifulSoup
 from bs4.element import Tag
 
 from openzim_mcp.content_processor import HTML_PARSER
+from openzim_mcp.pdf_text import PdfLocked, PdfText
+from openzim_mcp.pdf_text import read as read_pdf
 from openzim_mcp.transcripts import as_text, clock, paragraphs
 
 logger = logging.getLogger(__name__)
@@ -39,7 +44,10 @@ _MOST_SUBTITLES = 8_000_000
 # Redirect pages are a few hundred bytes, plus a summary for a book.
 _MAX_SHELL_BYTES = 65_536
 _MOST_LISTED = 100
+_MOST_DOCUMENTS = 50_000
 _PAGE_BLOCKS = frozenset({"body", "main", "article", "[document]"})
+
+_PDF = "application/pdf"
 
 # ``URL='../index.html#/watch/<slug>?list=...'``
 _ROUTE = re.compile(
@@ -80,8 +88,20 @@ Record = Dict[str, Any]
 Subtitle = Tuple[str, str]
 
 
-def full_page(archive: Any, path: str, mime: str, raw: bytes) -> bytes:
-    """``raw`` with the content that is stored beside it, or ``raw`` itself."""
+def served_as(mime: str) -> str:
+    """The type of what ``full_page`` makes of an entry of type ``mime``."""
+    return "text/html" if mime.startswith(_PDF) else mime
+
+
+def full_page(
+    archive: Any, path: str, mime: str, raw: bytes, pages: Optional[int] = None
+) -> bytes:
+    """``raw`` with the content that is stored beside it, or ``raw`` itself.
+
+    ``pages`` is how much of a PDF is enough, for a preview.
+    """
+    if mime.startswith(_PDF):
+        return _pdf_page(archive, path, raw, pages).encode("utf-8", "replace")
     try:
         if mime.startswith("text/vtt"):
             said = paragraphs(raw.decode("utf-8", errors="replace"))
@@ -102,6 +122,8 @@ def _filled_in(archive: Any, path: str, raw: bytes) -> Optional[str]:
         return None
     if b"#/" in raw:
         return _routed_page(archive, path, raw)
+    if b"nautilus.js" in raw:
+        return _documents_page(archive, path, raw)
     if b"assets/app.js" in raw and b"assets/db.js" in raw:
         return _talks_page(archive, path)
     if basename(path) == "index.html" and b'type="module"' in raw:
@@ -514,4 +536,101 @@ def _library_page(archive: Any, path: str, root: str) -> Optional[str]:
         _text(_str(about, "description")),
         f"<p>Books: {total:,}. The most popular:</p>",
         _listed(rows, total),
+    )
+
+
+# -- PDFs -------------------------------------------------------------------
+
+
+def _pdf_page(archive: Any, path: str, raw: bytes, most: Optional[int]) -> str:
+    """A PDF, with a heading for each page that has text."""
+    about: Record = {}
+    try:
+        for row in _documents(archive, dirname(dirname(path))):
+            if basename(path) in row["fp"]:
+                about = row
+    except Exception as e:
+        logger.warning("could not read the list of documents: %s", e)
+    title = _str(about, "ti") or str(archive.get_entry_by_path(path).title)
+    try:
+        found = read_pdf(raw, most)
+        body = "".join(
+            f'<h2 id="page-{number}">Page {number}</h2>{_text(text)}'
+            for number, text in found.pages
+        )
+        state = _pdf_state(found, most)
+        if found.bad and not found.pages:
+            raise ValueError("no page could be read")
+    except PdfLocked:
+        body, state = "", "This PDF needs a password, so its text cannot be read."
+    except Exception as e:
+        logger.warning("could not read %s: %s", path, e)
+        body, state = "", "This PDF could not be read."
+    return _document(
+        basename(path) if title == path else title,
+        _facts(_str(about, "aut")),
+        _text(_str(about, "dsc")),
+        f"<p>{state}</p>",
+        body,
+    )
+
+
+def _pdf_state(found: PdfText, most: Optional[int]) -> str:
+    size = f"{found.total} page{'' if found.total == 1 else 's'}"
+    if not found.read and found.total:
+        return f"PDF, {size}. Reading the first one took too long."
+    if found.read < found.total and most is None:
+        return f"PDF. Only the first {found.read} of {size} could be read in time."
+    if found.read == found.total > 0 and not found.pages:
+        return f"PDF, {size}. They are images, so there is no text to read."
+    if found.bad:
+        bad = ", ".join(map(str, found.bad[:_MOST_LISTED]))
+        return f"PDF, {size}. Pages that could not be read: {bad}."
+    return f"PDF, {size}."
+
+
+def _documents(archive: Any, root: str) -> List[Record]:
+    """The records of a nautilus library."""
+    raw = _read(archive, join(root, "database.js"))
+    return _parse_documents(raw) if raw else []
+
+
+# Every document of a library asks for its record.
+@lru_cache(maxsize=4)
+def _parse_documents(script: bytes) -> List[Record]:
+    """The records in a nautilus script: a Python literal on each line."""
+    found: List[Record] = []
+    for line in script.decode("utf-8", errors="replace").splitlines():
+        # As objects a line takes hundreds of times its size, so parse no whole
+        # file and no line that is not a record.
+        if not line.startswith("{") or len(line) > _MAX_SHELL_BYTES:
+            continue
+        try:
+            row = ast.literal_eval(line.rstrip().rstrip(","))
+        except (ValueError, SyntaxError, MemoryError, RecursionError):
+            continue
+        if isinstance(row, dict) and row.get("ti") and isinstance(row.get("fp"), list):
+            found.append(row)
+            if len(found) == _MOST_DOCUMENTS:
+                break
+    return found
+
+
+def _documents_page(archive: Any, path: str, raw: bytes) -> Optional[str]:
+    """The front page of a nautilus library."""
+    root = dirname(path)
+    rows = [
+        _link(path, join(root, "files", str(row["fp"][0])), _str(row, "ti"))
+        + "".join(f", {escape(more)}" for more in [_str(row, "aut")] if more)
+        + "".join(f": {escape(more)}" for more in [_str(row, "dsc")] if more)
+        for row in _documents(archive, root)
+        if row["fp"]
+    ]
+    if not rows:
+        return None
+    named = BeautifulSoup(raw, HTML_PARSER).title
+    return _document(
+        named.get_text(strip=True) if named else "Documents",
+        f"<p>Documents: {len(rows):,}</p>",
+        _listed(rows[:_MOST_LISTED], len(rows)),
     )

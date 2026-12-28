@@ -22,7 +22,7 @@ from itertools import groupby
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, cast
 
-from openzim_mcp.app_pages import full_page
+from openzim_mcp.app_pages import full_page, served_as
 from openzim_mcp.tool_schemas import (
     EntryBundle,
     InfoboxData,
@@ -119,7 +119,7 @@ _BUNDLE_KEY_PREFIX = "bundle:v2h"
 # done.
 #
 # r5 -> r6: talks, videos and books are cached with the content that is stored
-# beside their page, and a subtitle file is cached as text.
+# beside their page, and a subtitle file or a PDF is cached as text.
 _RENDER_EPOCH = "r6"
 
 
@@ -702,7 +702,7 @@ def extract_entry_bundle(
     # ``get_related_articles_data``) a base path that yields dangling links.
     title, mime, html, entry_path = _resolve_entry_html(archive, entry_path)
 
-    if not mime.startswith("text/html"):
+    if not served_as(mime).startswith("text/html"):
         empty: EntryBundle = cast(
             "EntryBundle",
             {

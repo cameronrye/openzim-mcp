@@ -43,7 +43,7 @@ from libzim.suggestion import (  # type: ignore[import-untyped]
     SuggestionSearcher,
 )
 
-from openzim_mcp.app_pages import full_page
+from openzim_mcp.app_pages import full_page, served_as
 from openzim_mcp.archive_types import detect_archive_type
 from openzim_mcp.cache import OpenZimMcpCache, content_settings_fingerprint
 from openzim_mcp.config import OpenZimMcpConfig
@@ -1680,7 +1680,7 @@ class ZimOperations(
                 raw = full_page(archive, path, mime_type, bytes(item.content))
                 content = self.content_processor.process_mime_content(
                     raw,
-                    mime_type,
+                    served_as(mime_type),
                     compact=compact,
                     scope_main_content=True,
                 )

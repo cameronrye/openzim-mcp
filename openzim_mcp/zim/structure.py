@@ -30,6 +30,7 @@ from urllib.parse import unquote, urlparse
 from libzim.reader import Archive  # type: ignore[import-untyped]
 
 import openzim_mcp.zim_operations as _zim_ops_mod
+from openzim_mcp.app_pages import served_as
 from openzim_mcp.error_messages import url_shaped_path_hint
 from openzim_mcp.exceptions import (
     OpenZimMcpArchiveError,
@@ -1117,7 +1118,7 @@ class _StructureMixin:
                     ),
                 },
             )
-            if not bundle["content_type"].startswith(_HTML_MIME_PREFIX):
+            if not served_as(bundle["content_type"]).startswith(_HTML_MIME_PREFIX):
                 payload["message"] = (
                     f"TOC extraction requires HTML content, "
                     f"got: {bundle['content_type']}"
@@ -1222,7 +1223,7 @@ class _StructureMixin:
             # — the bundle already knows — and point at the fetch that can
             # actually serve the entry.
             content_type = bundle["content_type"]
-            if not content_type.startswith(_HTML_MIME_PREFIX):
+            if not served_as(content_type).startswith(_HTML_MIME_PREFIX):
                 reason = "non_html"
                 message = (
                     f"Entry {entry_path!r} has no sections: it is not an HTML "
