@@ -192,7 +192,7 @@ Both endpoints are auth-exempt and CORS-friendly; safe to wire into Kubernetes p
 }
 ```
 
-`process_id` is `[REDACTED]` over the HTTP/SSE transports; on local stdio the real PID is shown. Path entries inside warnings are always redacted. There are no `instance_tracking`, `request_metrics`, or `smart_retrieval` blocks — those were either removed (instance tracking) or never collected.
+`process_id` is `[REDACTED]` over the HTTP transport; on local stdio the real PID is shown. Path entries inside warnings are always redacted. There are no `instance_tracking`, `request_metrics`, or `smart_retrieval` blocks — those were either removed (instance tracking) or never collected.
 
 ### Calling `zim_health` from outside an MCP client
 

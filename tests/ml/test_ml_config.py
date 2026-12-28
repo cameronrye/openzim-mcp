@@ -14,7 +14,6 @@ class TestRerankerConfig:
         cfg = RerankerConfig()
         assert cfg.enabled is True
         assert cfg.model_id == "BAAI/bge-reranker-base"
-        assert cfg.final_top_k == 10
         assert cfg.max_query_length == 256
         assert cfg.max_passage_length == 512
         assert cfg.min_query_tokens == 4

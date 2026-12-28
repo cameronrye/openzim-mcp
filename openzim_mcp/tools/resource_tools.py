@@ -128,7 +128,7 @@ def _resolve_zim_name(server: "OpenZimMcpServer", name: str) -> Optional[str]:
 
     This helper is sync — it performs an in-memory scan over the result of
     ``list_zim_files_data``. Async callers (e.g. resource templates serving
-    HTTP/SSE clients) should wrap the underlying ``list_zim_files_data`` call
+    HTTP clients) should wrap the underlying ``list_zim_files_data`` call
     in ``asyncio.to_thread`` themselves; this helper is fast enough to run
     inline once that data is already in memory.
     """
@@ -195,7 +195,7 @@ class ZimEntryResource(Resource):
                 return _detect_mime_type(item), bytes(item.content)
 
         # libzim and PathValidator do filesystem I/O; offload so concurrent
-        # HTTP/SSE clients don't stall on each other.
+        # HTTP clients don't stall on each other.
         try:
             mime, raw = await asyncio.to_thread(_sync_read)
         except KeyError as exc:
@@ -308,7 +308,7 @@ class ZimEntryTemplate(ResourceTemplate):
         name = params["name"]
         # _resolve_zim_name calls list_zim_files_data (sync filesystem I/O —
         # Path.glob + stat). Offload the whole helper to a thread so
-        # concurrent HTTP/SSE clients don't block on one another while a
+        # concurrent HTTP clients don't block on one another while a
         # directory scan runs.
         target_path = await asyncio.to_thread(_resolve_zim_name, self.server_ref, name)
         if not target_path:
@@ -375,7 +375,7 @@ def register_resources(server: "OpenZimMcpServer") -> None:
         _charge_read(server, "zim_files")
 
         # ``list_zim_files_data`` does Path.glob + stat across every allowed
-        # directory; offload to a worker thread so concurrent HTTP/SSE
+        # directory; offload to a worker thread so concurrent HTTP
         # clients aren't stalled while a directory scan runs.
         def _build() -> str:
             try:
@@ -403,7 +403,7 @@ def register_resources(server: "OpenZimMcpServer") -> None:
         _charge_read(server, "get_metadata")
 
         # Three blocking archive opens (metadata + namespaces + main page)
-        # add up — under HTTP/SSE we must not run them on the event loop.
+        # add up — under HTTP we must not run them on the event loop.
         # Offload the whole synchronous body to a worker thread.
         def _build_overview() -> str:
             try:

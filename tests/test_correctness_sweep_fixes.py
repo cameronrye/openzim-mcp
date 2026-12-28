@@ -854,7 +854,6 @@ class TestRerankerLifecycleAndPageIntegrity:
         from openzim_mcp.simple_tools import SimpleToolsHandler
 
         ops = MagicMock()
-        ops.config.ml.reranker.final_top_k = 3
         handler = SimpleToolsHandler(ops)
         candidates = [{"path": f"C/A_{i}", "title": f"A{i}"} for i in range(8)]
         payload = {

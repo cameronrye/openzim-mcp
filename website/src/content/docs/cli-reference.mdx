@@ -15,7 +15,7 @@ them. This page is the only complete listing.
 ## `openzim-mcp` — run the server
 
 ```bash
-openzim-mcp [--mode {simple,advanced}] [--transport {stdio,http,sse}]
+openzim-mcp [--mode {simple,advanced}] [--transport {stdio,http}]
             [--host HOST] [--port PORT] [--version]
             DIRECTORY [DIRECTORY ...]
 ```
@@ -24,9 +24,9 @@ openzim-mcp [--mode {simple,advanced}] [--transport {stdio,http,sse}]
 |---|---|---|
 | `DIRECTORY` | (required, one or more) | Directories containing `.zim` files. These become the allowed-directory set — the only paths the server will ever read |
 | `--mode` | `simple` | `simple` exposes only `zim_query`; `advanced` exposes all 8 tools. Env: `OPENZIM_MCP_TOOL_MODE` |
-| `--transport` | `stdio` | `stdio` for local MCP clients, `http` for the streamable-HTTP service, `sse` **deprecated** and removed in 4.0.0. Env: `OPENZIM_MCP_TRANSPORT` |
-| `--host` | `127.0.0.1` | HTTP/SSE bind address. Env: `OPENZIM_MCP_HOST` |
-| `--port` | `8000` | HTTP/SSE bind port. Env: `OPENZIM_MCP_PORT` |
+| `--transport` | `stdio` | `stdio` for local MCP clients, `http` for the streamable-HTTP service. Env: `OPENZIM_MCP_TRANSPORT` |
+| `--host` | `127.0.0.1` | HTTP bind address. Env: `OPENZIM_MCP_HOST` |
+| `--port` | `8000` | HTTP bind port. Env: `OPENZIM_MCP_PORT` |
 | `--version` | — | Prints `openzim-mcp <version>` and exits |
 
 A flag always wins over its environment variable; leaving the flag off falls

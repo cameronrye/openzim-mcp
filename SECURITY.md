@@ -12,7 +12,7 @@ We actively support the following versions of OpenZIM MCP with security updates:
 
 The supported row tracks the current major automatically (release-please bumps it), so a major release never leaves this table pointing at a retired line. "Supported" means the latest patch release of that major line: earlier patches on the line are not separately maintained, and a fix ships forward in a new patch release rather than being reissued against an older one. Upgrading to the newest patch is therefore how you receive one.
 
-Individual features are retired on their own schedule, independent of the table above. The [Deprecations in flight](https://cameronrye.github.io/openzim-mcp/docs/upgrading/#deprecations-in-flight) table lists each feature that still works but is scheduled for removal, the release that removes it, and its replacement.
+Individual features are retired on their own schedule, independent of the table above. The [Deprecations in flight](https://cameronrye.github.io/openzim-mcp/docs/upgrading/#deprecations-in-flight) section lists each feature that still works but is scheduled for removal, the release that removes it, and its replacement.
 
 ## Reporting a Vulnerability
 
@@ -205,10 +205,8 @@ Its authentication is controlled by two environment variables:
   escape hatch that allows a non-loopback bind **without** a token. Use it
   **only** on closed networks (Docker bridge, Tailscale-only, isolated LAN)
   where the network itself is the trust boundary. The server logs a `WARNING`
-  naming the bound host on every startup. It does **not** apply to
-  `--transport sse`, which remains localhost-only. Anyone who can reach the
-  address can call every tool — never enable this on an internet-reachable
-  interface.
+  naming the bound host on every startup. Anyone who can reach the address can
+  call every tool — never enable this on an internet-reachable interface.
 
 When binding `0.0.0.0` (all interfaces) without setting
 `OPENZIM_MCP_ALLOWED_HOSTS`, DNS-rebinding Host validation is automatically

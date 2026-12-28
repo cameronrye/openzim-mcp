@@ -16,34 +16,6 @@ from openzim_mcp.exceptions import (
 from openzim_mcp.server import OpenZimMcpServer
 
 
-def _deprecation_warnings_on_run(config: OpenZimMcpConfig) -> list[str]:
-    """Start a server on ``config`` and return the DEPRECATED notices it logs.
-
-    Records are collected with a handler attached to the server module
-    logger AFTER the server is constructed: ``OpenZimMcpConfig``'s
-    ``setup_logging`` runs ``logging.basicConfig(force=True)`` during server
-    init, which strips pytest's ``caplog`` handler off the root.
-    """
-    server = OpenZimMcpServer(config)
-    server.mcp.run = MagicMock()
-
-    captured: list[str] = []
-
-    class _Capture(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            captured.append(record.getMessage())
-
-    srv_logger = logging.getLogger("openzim_mcp.server")
-    handler = _Capture(level=logging.WARNING)
-    srv_logger.addHandler(handler)
-    try:
-        server.run()
-    finally:
-        srv_logger.removeHandler(handler)
-
-    return [msg for msg in captured if "DEPRECATED" in msg]
-
-
 class TestOpenZimMcpServer:
     """Test OpenZimMcpServer class."""
 
@@ -592,7 +564,7 @@ class TestOpenZimMcpServerRun:
         server.mcp.run.assert_called_once_with(transport="stdio")
 
     def test_run_different_transports(self, test_config: OpenZimMcpConfig, monkeypatch):
-        """stdio/sse use mcp.run; streamable-http dispatches to http_app helper.
+        """stdio uses mcp.run; streamable-http dispatches to http_app helper.
 
         ``run()`` derives its transport from ``self.config.transport``, so each
         variant gets its own server bound to a matching config.
@@ -609,15 +581,6 @@ class TestOpenZimMcpServerRun:
         server.mcp.run = MagicMock()
         server.run()
         server.mcp.run.assert_called_with(transport="stdio")
-
-        # Test sse transport. The SSE path also forwards bind settings as
-        # run() kwargs (asserted in detail by the dedicated test below), so
-        # only the transport selection is checked here.
-        test_config.transport = "sse"
-        server = OpenZimMcpServer(test_config)
-        server.mcp.run = MagicMock()
-        server.run()
-        assert server.mcp.run.call_args.kwargs["transport"] == "sse"
 
         # Test streamable-http: bypasses mcp.run, goes through http_app helper.
         # Our short config name is 'http'; run() translates to 'streamable-http'.
@@ -645,109 +608,6 @@ class TestOpenZimMcpServerRun:
 
         with pytest.raises(OpenZimMcpConfigurationError, match="Transport mismatch"):
             server.run(transport="stdio")
-
-    def test_run_sse_forwards_host_port_as_run_kwargs(
-        self, test_config: OpenZimMcpConfig
-    ):
-        """SSE path forwards config.host/port to ``mcp.run`` as kwargs.
-
-        The v2 SDK has no mutable settings object to stage bind configuration
-        on: ``run()`` takes host/port (and transport security) and forwards
-        them to ``run_sse_async``. Passing them is what makes --host/--port
-        take effect, so the assertion moved from the old settings object to
-        the call itself rather than being dropped.
-
-        ``transport_security`` rides along as ``None`` because the server only
-        resolves an allow-list for ``transport="http"``; SSE is refused unless
-        bound to loopback (see the test below), where the SDK's loopback-only
-        default is already the correct policy.
-        """
-        test_config.transport = "sse"
-        test_config.host = "127.0.0.1"
-        test_config.port = 9123
-        server = OpenZimMcpServer(test_config)
-        server.mcp.run = MagicMock()
-
-        server.run(transport="sse")
-
-        server.mcp.run.assert_called_once_with(
-            transport="sse",
-            host="127.0.0.1",
-            port=9123,
-            transport_security=None,
-        )
-
-    def test_run_sse_refuses_non_localhost_host(self, test_config: OpenZimMcpConfig):
-        """SSE bound to a non-localhost host is refused at startup."""
-        from openzim_mcp.exceptions import OpenZimMcpConfigurationError
-
-        test_config.transport = "sse"
-        test_config.host = "0.0.0.0"
-        server = OpenZimMcpServer(test_config)
-        server.mcp.run = MagicMock()
-
-        with pytest.raises(OpenZimMcpConfigurationError) as exc:
-            server.run(transport="sse")
-        assert "SSE transport" in str(exc.value)
-        server.mcp.run.assert_not_called()
-
-    def test_run_sse_warns_deprecated_but_stdio_and_http_do_not(
-        self, test_config: OpenZimMcpConfig, monkeypatch
-    ):
-        """Starting on SSE logs a deprecation notice; the others stay silent.
-
-        The notice is the only warning 3.x users get before SSE disappears
-        in 4.0.0, so it has to name the replacement transport — and it must
-        not fire for operators already on a supported transport, or it
-        becomes background noise nobody reads.
-        """
-        monkeypatch.setattr(
-            "openzim_mcp.http_app.serve_streamable_http", lambda s: None
-        )
-
-        def deprecation_warnings_for(transport: str) -> list[str]:
-            test_config.transport = transport
-            return _deprecation_warnings_on_run(test_config)
-
-        sse_warnings = deprecation_warnings_for("sse")
-        assert len(sse_warnings) == 1, sse_warnings
-        assert "'sse'" in sse_warnings[0]
-        assert "4.0.0" in sse_warnings[0]
-        assert "--transport http" in sse_warnings[0]
-
-        assert deprecation_warnings_for("stdio") == []
-        assert deprecation_warnings_for("http") == []
-
-    def test_run_warns_when_final_top_k_is_set_and_only_then(
-        self, temp_dir, monkeypatch
-    ):
-        """An operator-set ``final_top_k`` logs a deprecation notice on start.
-
-        The cross-archive rerank was the last reader of the knob, and it no
-        longer cuts its pooled list, so a deployment that set it to keep
-        ``search all files`` short now gets every archive's ``limit`` back.
-        The notice is how that operator learns why. It must name the knob
-        and the release that removes it, and stay silent when the knob was
-        never set: the default value is not an operator's choice.
-        """
-        env = "OPENZIM_MCP_ML__RERANKER__FINAL_TOP_K"
-
-        monkeypatch.setenv(env, "3")
-        set_warnings = _deprecation_warnings_on_run(
-            OpenZimMcpConfig(allowed_directories=[str(temp_dir)])
-        )
-        assert len(set_warnings) == 1, set_warnings
-        assert "final_top_k" in set_warnings[0]
-        assert env in set_warnings[0]
-        assert "4.0.0" in set_warnings[0]
-
-        monkeypatch.delenv(env)
-        assert (
-            _deprecation_warnings_on_run(
-                OpenZimMcpConfig(allowed_directories=[str(temp_dir)])
-            )
-            == []
-        )
 
 
 class TestOpenZimMcpServerNewTools:

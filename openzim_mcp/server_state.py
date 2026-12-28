@@ -303,7 +303,7 @@ def _redact_directory_path(path: str) -> str:
 def _redact_diagnostics(server: "OpenZimMcpServer") -> bool:
     """Whether to mask paths/PID in the diagnostic report.
 
-    Redaction guards a trust boundary: over the HTTP/SSE transports the
+    Redaction guards a trust boundary: over the HTTP transport the
     client may be remote, so absolute host paths and the PID are masked.
     On the local stdio transport the client already shares the filesystem
     — and ``loaded_archives[].path`` reports the same absolute paths
@@ -327,7 +327,7 @@ def _build_uptime_info(server: "OpenZimMcpServer") -> Dict[str, Any]:
     if start_mono is not None:
         uptime_seconds = round(_time.monotonic() - start_mono, 3)
     return {
-        # PID is masked over the network transports (HTTP/SSE) where the
+        # PID is masked over the HTTP transport where the
         # client may be remote; shown on local stdio for consistency with
         # the unredacted ``loaded_archives`` paths (see _redact_diagnostics).
         "process_id": "[REDACTED]" if _redact_diagnostics(server) else os.getpid(),
@@ -434,7 +434,7 @@ def _build_configuration_report(
     server: "OpenZimMcpServer",
 ) -> Union[ServerConfigurationResponse, ToolErrorPayload]:
     try:
-        # Mask paths and PID over the network transports (HTTP/SSE) where the
+        # Mask paths and PID over the HTTP transport where the
         # client may be remote; on local stdio show the real values so this
         # report stays consistent with the unredacted ``loaded_archives``
         # paths the same response carries (see _redact_diagnostics).

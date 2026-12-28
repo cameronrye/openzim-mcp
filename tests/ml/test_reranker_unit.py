@@ -369,8 +369,8 @@ class TestRerankerWiredToHandleSearch:
         self,
     ) -> None:
         """The SCORED path has the same hazard the unscored guard above
-        documents, and used to hit it: ``effective_top_k = min(limit,
-        final_top_k)`` capped the swapped-in slice at ``final_top_k`` (10)
+        documents, and used to hit it: a ``final_top_k``
+        setting, since removed, capped the swapped-in slice at 10
         even when the caller asked for 25, while ``page_info`` and
         ``next_cursor`` still described the full 25-row page. The rendered
         footer then advertised ``offset=25``, so rows 10..24 were skipped
@@ -412,7 +412,7 @@ class TestRerankerWiredToHandleSearch:
             )
 
         assert handler.get_telemetry().get("reranker_engaged", 0) == 1
-        # final_top_k defaults to 10 — none of the 25 rows may be dropped.
+        # None of the 25 rows may be dropped.
         assert len(out["results"]) == 25
         assert {r["path"] for r in out["results"]} == {f"P{i}" for i in range(25)}
         # ...and the reorder actually happened.
@@ -677,10 +677,10 @@ class TestRerankerWiredToHandleSearchAll:
         self,
     ) -> None:
         """The cross-archive rerank reorders each archive's hits; it never
-        cuts the pooled list down to ``final_top_k``.
+        cuts the pooled list to a fixed size.
 
-        Three archives of 5 hits pool into 15 candidates, more than the
-        default ``final_top_k`` of 10. Every passage in archive C scores below
+        Three archives of 5 hits pool into 15 candidates, more than the 10
+        the removed ``final_top_k`` setting kept. Every passage in archive C scores below
         every hit in A and B, so a global top-10 cut empties C, and
         ``render_search_all`` skips an archive with no hits: C vanished from
         the answer as if Xapian had found nothing there, although the caller

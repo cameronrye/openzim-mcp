@@ -281,8 +281,8 @@ class _RerankMixin:
         # was honoured by the fan-out, and the hits are regrouped per archive
         # and rendered in archive order, so pooling them changes only the
         # order inside each archive. The one thing a cut below the pool adds
-        # is deletion: ``final_top_k`` used to keep the top 10 across ALL
-        # archives, which emptied any archive whose hits all scored below
+        # is deletion: the removed ``final_top_k`` setting kept the top 10 across
+        # ALL archives, which emptied any archive whose hits all scored below
         # that line, and ``render_search_all`` skips an empty archive, so
         # it vanished from the answer with no trace.
         reranked_tagged = reranker.rerank(

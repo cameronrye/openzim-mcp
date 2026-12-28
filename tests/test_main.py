@@ -170,51 +170,38 @@ class TestMainModule:
         assert call_kwargs["host"] == "0.0.0.0"
         assert call_kwargs["port"] == 9000
 
-    @patch("openzim_mcp.main.OpenZimMcpServer")
-    @patch("openzim_mcp.main.OpenZimMcpConfig")
-    @patch("sys.argv", ["openzim_mcp", "--transport", "sse", "/test/dir"])
-    def test_main_sse_transport(self, mock_config_class, mock_server_class):
-        """--transport sse: main() defers transport selection to server.run()."""
+    @pytest.mark.parametrize("how", ["flag", "environment"])
+    def test_main_says_where_the_sse_transport_went(
+        self, how, monkeypatch, capsys, tmp_path
+    ):
+        """One readable line and a failing exit, whichever way ``sse`` was asked for."""
         from openzim_mcp.main import main
 
-        mock_config = MagicMock()
-        mock_config.transport = "sse"
-        mock_config_class.return_value = mock_config
-        mock_server = MagicMock()
-        mock_server_class.return_value = mock_server
+        argv = ["openzim_mcp", str(tmp_path)]
+        if how == "flag":
+            argv[1:1] = ["--transport", "sse"]
+        else:
+            monkeypatch.setenv("OPENZIM_MCP_TRANSPORT", "sse")
+        monkeypatch.setattr("sys.argv", argv)
 
-        main()
+        with pytest.raises(SystemExit) as exc:
+            main()
 
-        mock_server.run.assert_called_once_with()
+        assert exc.value.code not in (0, None)
+        said = capsys.readouterr().err.strip().splitlines()[-1]
+        assert "'sse' transport was removed in 4.0.0" in said
+        assert "'http'" in said
+        assert "Traceback" not in said
 
-    @patch("openzim_mcp.main.OpenZimMcpServer")
-    @patch("openzim_mcp.main.OpenZimMcpConfig")
-    @patch(
-        "sys.argv",
-        [
-            "openzim_mcp",
-            "--transport",
-            "sse",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            "9001",
-            "/test/dir",
-        ],
-    )
-    def test_main_sse_with_host_port(self, mock_config_class, mock_server_class):
-        """--host and --port pass through to config kwargs for sse too."""
+    def test_an_unknown_transport_still_lists_the_choices(self, monkeypatch, capsys):
         from openzim_mcp.main import main
 
-        mock_config_class.return_value = MagicMock(transport="sse")
-        mock_server_class.return_value = MagicMock()
-
-        main()
-
-        call_kwargs = mock_config_class.call_args.kwargs
-        assert call_kwargs["transport"] == "sse"
-        assert call_kwargs["host"] == "127.0.0.1"
-        assert call_kwargs["port"] == 9001
+        monkeypatch.setattr("sys.argv", ["openzim_mcp", "--transport", "ws", "/x"])
+        with pytest.raises(SystemExit):
+            main()
+        said = capsys.readouterr().err
+        assert "invalid choice: 'ws'" in said
+        assert "sse" not in said
 
     @patch("openzim_mcp.main.OpenZimMcpServer")
     @patch("openzim_mcp.main.OpenZimMcpConfig")

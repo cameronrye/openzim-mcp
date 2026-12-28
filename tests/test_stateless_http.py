@@ -7,7 +7,7 @@ proxy hop carry a long-lived SSE stream. The SDK can serve those clients
 statelessly, but forcing its flag alone broke them: the sessionless gate
 answered their sessionless follow-ups ``400 Missing session ID``.
 
-``TestTheSetting`` checks the config model, and that stdio and sse start
+``TestTheSetting`` checks the config model, and that stdio starts
 exactly as they would without the setting; the tripwire at the end reads the
 package's source against the SDK's API. Everything else drives the app
 ``serve_streamable_http`` hands to uvicorn — session manager, gates, auth —
@@ -338,11 +338,8 @@ class TestTheSetting:
         )
         assert base.get_config_hash() != stateless.get_config_hash()
 
-    @pytest.mark.parametrize("transport", ["stdio", "sse"])
-    def test_other_transports_accept_it_and_start_unchanged(
-        self, tmp_path: Path, transport: str
-    ) -> None:
-        """Like every HTTP-only setting, it is no startup error elsewhere, and inert.
+    def test_stdio_accepts_it_and_starts_unchanged(self, tmp_path: Path) -> None:
+        """Like every HTTP-only setting, it is no startup error on stdio, and inert.
 
         ``allowed_hosts``, ``cors_origins`` and ``subscriptions_enabled`` are
         all honoured on ``http`` only and ignored otherwise, so an env file
@@ -354,7 +351,6 @@ class TestTheSetting:
         for stateless in (False, True):
             config = OpenZimMcpConfig(
                 allowed_directories=[str(tmp_path)],
-                transport=transport,  # type: ignore[arg-type]
                 stateless_http=stateless,
             )
             server = OpenZimMcpServer(config)

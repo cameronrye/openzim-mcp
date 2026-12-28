@@ -208,7 +208,14 @@ VALID_TOOL_MODES = {TOOL_MODE_ADVANCED, TOOL_MODE_SIMPLE}
 ZIM_FILE_EXTENSION = ".zim"
 
 # Valid transport types for MCP server
-VALID_TRANSPORT_TYPES = {"stdio", "sse", "streamable-http"}
+VALID_TRANSPORT_TYPES = {"stdio", "streamable-http"}
+# What --transport and OPENZIM_MCP_TRANSPORT answer to the transport 4.0.0
+# dropped. "invalid choice" alone would not say that the client has to change
+# too.
+SSE_TRANSPORT_REMOVED = (
+    "the 'sse' transport was removed in 4.0.0. Use 'http' (streamable HTTP), "
+    "and point the client at /mcp instead of /sse."
+)
 
 # HTML processing constants - selectors to remove during content processing
 UNWANTED_HTML_SELECTORS: List[str] = [

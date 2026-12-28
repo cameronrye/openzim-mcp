@@ -46,7 +46,7 @@ openzim-mcp --mode advanced /path/to/zim/files
 
 ```bash
 # Default: stdio (no network)
-# Other values: http (streamable HTTP), sse (legacy, localhost-only, deprecated — removed in 4.0.0)
+# Other value: http (streamable HTTP)
 export OPENZIM_MCP_TRANSPORT=http
 export OPENZIM_MCP_HOST=127.0.0.1            # default 127.0.0.1
 export OPENZIM_MCP_PORT=8000                 # default 8000
@@ -58,17 +58,16 @@ export OPENZIM_MCP_CORS_ORIGINS='["https://app.example"]'  # JSON list; "*" reje
 |-------|---------|---------|-------|
 | `auth_token` | `OPENZIM_MCP_AUTH_TOKEN` | unset | Bearer token for streamable HTTP. Stored as `SecretStr`; never logged. **Set via env only — never put it in a file.** |
 | `cors_origins` | `OPENZIM_MCP_CORS_ORIGINS` | `[]` | JSON list of allowed origins. Wildcard `"*"` is rejected at startup (whitespace-padded `" * "` too). |
-| `host` | `OPENZIM_MCP_HOST` | `127.0.0.1` | Bind address. Non-loopback hosts require `auth_token` for `http`; `sse` always rejects non-loopback. |
+| `host` | `OPENZIM_MCP_HOST` | `127.0.0.1` | Bind address. Non-loopback hosts require `auth_token`. |
 | `port` | `OPENZIM_MCP_PORT` | `8000` | 1-65535. |
 | `stateless_http` | `OPENZIM_MCP_STATELESS_HTTP` | `false` | `http` only. Serves clients on the `initialize` handshake without sessions: no `Mcp-Session-Id` is issued, every POST is answered on its own, and every other method on `/mcp` gets `405` with `Allow: POST` (with CORS origins set, a preflight is still answered by the CORS layer). Replicas then need no session affinity. The cost: a handshake-era `notifications/cancelled` is ignored, so a client cancels a call by closing that call's connection. Set it on all of them or none, and see [Scaling considerations](/openzim-mcp/docs/http-and-docker-deployment/#scaling-considerations) before switching a running fleet. 2026-07-28 clients are unaffected. |
-| `transport` | `OPENZIM_MCP_TRANSPORT` | `stdio` | One of `stdio`/`http`/`sse`. `sse` has no auth middleware and is loopback-only, and is **deprecated** — it warns on every start and is removed in 4.0.0. |
+| `transport` | `OPENZIM_MCP_TRANSPORT` | `stdio` | `stdio` or `http`. |
 
 **Safe-default startup check** — the server *refuses* to bind if either:
 
 - `transport=http` + non-loopback host + no `auth_token` → `OpenZimMcpConfigurationError: HTTP transport bound to {host} requires authentication.`
-- `transport=sse` + non-loopback host → `OpenZimMcpConfigurationError: SSE transport bound to {host} is not allowed.`
 
-Exception: setting `OPENZIM_MCP_INSECURE_DISABLE_AUTH=1` lets `http` bind a non-loopback host without a token — intended for closed networks (Docker bridge, Tailscale-only, isolated LAN). The server logs a WARNING naming the bound host; the SSE refusal has no escape hatch. Behind a Host-preserving reverse proxy, also set `OPENZIM_MCP_ALLOWED_HOSTS` to the public hostname(s). Loopback `Host` values are always accepted, and every entry in `OPENZIM_MCP_ALLOWED_HOSTS` is added on top of them on any bind (a bare entry also gets a `:*` wildcard-port form, so a proxy's `Host: mcp.example.com:443` matches); on a **bind-all** host (`0.0.0.0`, `::`) with an empty allow-list the server turns DNS-rebinding `Host` validation **off** and warns, since any allow-list would 421 every direct-IP client — setting `OPENZIM_MCP_ALLOWED_HOSTS` turns it back on. The `Origin` check stays on either way: a browser request from an origin outside `OPENZIM_MCP_CORS_ORIGINS` gets 403.
+Exception: setting `OPENZIM_MCP_INSECURE_DISABLE_AUTH=1` lets `http` bind a non-loopback host without a token — intended for closed networks (Docker bridge, Tailscale-only, isolated LAN). The server logs a WARNING naming the bound host. Behind a Host-preserving reverse proxy, also set `OPENZIM_MCP_ALLOWED_HOSTS` to the public hostname(s). Loopback `Host` values are always accepted, and every entry in `OPENZIM_MCP_ALLOWED_HOSTS` is added on top of them on any bind (a bare entry also gets a `:*` wildcard-port form, so a proxy's `Host: mcp.example.com:443` matches); on a **bind-all** host (`0.0.0.0`, `::`) with an empty allow-list the server turns DNS-rebinding `Host` validation **off** and warns, since any allow-list would 421 every direct-IP client — setting `OPENZIM_MCP_ALLOWED_HOSTS` turns it back on. The `Origin` check stays on either way: a browser request from an origin outside `OPENZIM_MCP_CORS_ORIGINS` gets 403.
 
 For full HTTP deployment guidance see [HTTP and Docker Deployment](/openzim-mcp/docs/http-and-docker-deployment/).
 
@@ -191,7 +190,7 @@ Buckets are keyed per client, derived in this order: a hash of the presented bea
 
 There is no `X-Forwarded-For` handling in this project. Unauthenticated callers are separated by peer IP, which behind a reverse proxy on another host or container is the proxy's address — again one bucket. (The server runs uvicorn with proxy headers off, so `X-Forwarded-For` is ignored even from `127.0.0.1`: a client cannot mint itself a fresh bucket by sending one.)
 
-stdio callers, and the deprecated `sse` transport, all get `"default"`. The client table is LRU-bounded at 10,000 entries, which is not configurable; an evicted client returns to a fresh bucket at full burst.
+stdio callers all get `"default"`. The client table is LRU-bounded at 10,000 entries, which is not configurable; an evicted client returns to a fresh bucket at full burst.
 
 Per-operation overrides use the literal key strings shown in the right column. To throttle binary fetches:
 
@@ -420,7 +419,7 @@ A nested field's environment variable joins its levels with `__`, so `cache.max_
 | `content.table_char_threshold` | `OPENZIM_MCP_CONTENT__TABLE_CHAR_THRESHOLD` | `600` | min 50; char size past which a table collapses |
 | `content.infobox_kv_limit` | `OPENZIM_MCP_CONTENT__INFOBOX_KV_LIMIT` | `30` | 1-200; key/value pairs kept from an infobox |
 | `cors_origins` | `OPENZIM_MCP_CORS_ORIGINS` | `[]` | JSON list; `*` rejected |
-| `host` | `OPENZIM_MCP_HOST` | `127.0.0.1` | non-loopback requires auth (http) or refuses (sse) |
+| `host` | `OPENZIM_MCP_HOST` | `127.0.0.1` | non-loopback requires auth |
 | `insecure_disable_auth` | `OPENZIM_MCP_INSECURE_DISABLE_AUTH` | `false` | escape hatch: allows token-less non-loopback HTTP with a WARNING (closed networks only) |
 | `instructions` | `OPENZIM_MCP_INSTRUCTIONS` | unset | (3.5+) replaces the server instructions; `{{default}}` keeps the built-in text — [rules](/openzim-mcp/docs/configuration/#server-instructions). Not with `instructions_path` |
 | `instructions_path` | `OPENZIM_MCP_INSTRUCTIONS_PATH` | unset | (3.5+) UTF-8 file holding the instructions, read once at startup; a set but unusable file stops startup |
@@ -438,7 +437,7 @@ A nested field's environment variable joins its levels with `__`, so `cache.max_
 | `stateless_http` | `OPENZIM_MCP_STATELESS_HTTP` | `false` | `http` only: handshake-era clients get no session, so replicas need no affinity |
 | `subscriptions_enabled` | `OPENZIM_MCP_SUBSCRIPTIONS_ENABLED` | `true` | watcher master switch |
 | `tool_mode` | `OPENZIM_MCP_TOOL_MODE` | `simple` | `simple` or `advanced` |
-| `transport` | `OPENZIM_MCP_TRANSPORT` | `stdio` | `stdio`/`http`/`sse` (`sse` deprecated, removed in 4.0.0) |
+| `transport` | `OPENZIM_MCP_TRANSPORT` | `stdio` | `stdio`/`http` |
 | `watch_interval_seconds` | `OPENZIM_MCP_WATCH_INTERVAL_SECONDS` | `5` | 1-60 |
 
 ### Thread-pool sizing (env-only)
@@ -618,7 +617,7 @@ On a default simple-mode install the nearest equivalent is asking `zim_query` fo
 The `zim_health()` response includes (abbreviated):
 
 - `.health` — server status, uptime, cache performance, health checks, warnings, recommendations
-- `.configuration` — resolved values (no secrets; `server_pid` and directory paths redacted over HTTP/SSE, shown on local stdio)
+- `.configuration` — resolved values (no secrets; `server_pid` and directory paths redacted over HTTP, shown on local stdio)
 - `.loaded_archives` — list of every ZIM file in the allowed directories
 
 ## Setting environment variables
