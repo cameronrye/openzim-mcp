@@ -177,6 +177,12 @@ class TestWhatWasSaid:
         page = _search(talks, "submarine")
         assert _paths(page) == [] and page["_meta"]["reason"] == "0_hits"
 
+    def test_small_words_need_not_be_said(self, talks: str) -> None:
+        assert _paths(_search(talks, "chorus at the dawn")) == ["birds"]
+        assert _paths(_search(talks, "Chorus At The Dawn")) == ["birds"]
+        # Unless there is nothing else to look for.
+        assert "birds" in _paths(_search(talks, "to the"))
+
     def test_any_form_of_a_word_is_found(self, talks: str) -> None:
         assert _paths(_search(talks, "knitting cosies")) == ["yarn"]
 
@@ -277,7 +283,10 @@ class TestTheIndex:
         page = ops.search_zim_file_data(talks, "graffiti", 5)
         assert _paths(page) == ["yarn", "carts"]
 
-    def test_only_a_few_are_kept(self, tmp_path: Path) -> None:
+    def test_only_a_few_are_kept(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(passages, "_MOST_KEPT", 4)
         indexes = PassageIndexes()
         archives = [_make(tmp_path / f"{n}.zim", _TALKS) for n in range(5)]
         made = [_get(indexes, zim) for zim in archives[:4]]
@@ -351,6 +360,9 @@ class _Listing:
         self._entries = entries
         self.all_entry_count = len(entries)
         self.opened: List[str] = []
+
+    def has_entry_by_path(self, path: str) -> bool:
+        return any(path == known for known, _ in self._entries)
 
     def _get_entry_by_id(self, number: int) -> Any:
         path, mime = self._entries[number]

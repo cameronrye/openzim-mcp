@@ -961,6 +961,8 @@ class _Added(NamedTuple):
     hint: str = ""
     # Unset while the archive is still being read, so the page is not kept.
     complete: bool = True
+    # Whether there is more text than the archive's index has, and it was read.
+    searched: bool = False
 
 
 class _SearchMixin:
@@ -1180,7 +1182,12 @@ class _SearchMixin:
                     )
                 if not archive.has_fulltext_index:
                     return self._search_titles_only(
-                        archive, validated_path, query, limit=limit, offset=offset
+                        archive,
+                        validated_path,
+                        query,
+                        limit=limit,
+                        offset=offset,
+                        start_index=start_index,
                     )
                 # Resolve the archive-type preset once using the already-open
                 # archive handle (avoids a second archive open for metadata).
@@ -1373,13 +1380,16 @@ class _SearchMixin:
         *,
         limit: int,
         offset: int,
+        start_index: bool = True,
     ) -> "SearchResponse":
         """Answer a search from titles when the archive has no full-text index.
 
         Map archives (#524) name their towns in the title index and ship no
         other, so an empty page here told a caller the town was not there. The
         ``no_xapian_index`` reason stays on every page, hits or not: titles are
-        all that was searched, and a miss says nothing about the text.
+        all that was searched, and a miss says nothing about the text. Unless
+        what the pages say is beside them, as with the simulations of PhET, and
+        all of that was searched too.
 
         Not cached here: ``find_entry_by_title_data`` caches the lookup.
         """
@@ -1387,6 +1397,14 @@ class _SearchMixin:
         found = self._titles_for(validated_path, query, window)
         matches = found["results"]
         if not matches:
+            nothing: Dict[str, Any] = _no_fulltext_index_payload(
+                query, offset=offset, limit=limit
+            )
+            added = self._add_passages(
+                archive, validated_path, query, nothing, start=start_index
+            )
+            if added.searched:
+                return self._with_passages(nothing, added)
             empty = attach_meta(
                 _no_fulltext_index_payload(query, offset=offset, limit=limit),
                 reason="no_xapian_index",
@@ -1418,19 +1436,33 @@ class _SearchMixin:
                 next_cursor = self._search_page_cursor(
                     query, limit=limit, last_index=window, validated_path=validated_path
                 )
+        page: Dict[str, Any] = {
+            "query": query,
+            "results": rows,
+            "next_cursor": next_cursor,
+            "total": len(matches),
+            "done": done,
+            "page_info": page_info,
+        }
+        added = self._add_passages(
+            archive, validated_path, query, page, start=start_index
+        )
+        if added.searched:
+            return self._with_passages(page, added)
         payload = attach_meta(
-            {
-                "query": query,
-                "results": rows,
-                "next_cursor": next_cursor,
-                "total": len(matches),
-                "done": done,
-                "page_info": page_info,
-            },
+            page,
             reason="no_xapian_index",
             suggestions=found["_meta"].get("suggestions"),
         )
         payload["_meta"]["hint"] = _TITLES_ONLY_HINT
+        return cast("SearchResponse", payload)
+
+    @staticmethod
+    def _with_passages(page: Dict[str, Any], added: "_Added") -> "SearchResponse":
+        """A page of titles once what the pages say was searched as well."""
+        payload = attach_meta(page, reason=None if page["results"] else "0_hits")
+        if added.hint:
+            payload["_meta"]["hint"] = added.hint
         return cast("SearchResponse", payload)
 
     def _titles_for(
@@ -1569,7 +1601,9 @@ class _SearchMixin:
         *,
         start: bool,
     ) -> "_Added":
-        """Fill up a page of results with talks and PDFs that hold the words.
+        """Fill up a page of results with other pages that hold the words.
+
+        Talks, PDFs, lessons: what ``passages`` reads and the archive's index lacks.
 
         The archive's own results stay first. A page they fill is not touched,
         and neither is any page after the first, so paging works as before.
@@ -1603,20 +1637,21 @@ class _SearchMixin:
         if count > len(found):
             page_info["total_is_lower_bound"] = True
             hints.append(
-                f"{count - len(found)} more talks or documents hold these words. "
+                f"{count - len(found)} more pages hold these words. "
                 "Add a word, or ask for more results."
             )
         if complete and index.progress < 1:
             hints.append(
-                f"Only the first {index.progress:.0%} of the talks and documents here "
-                "could be read, so others may hold these words too."
+                f"Only the first {index.progress:.0%} of this archive could be read, "
+                "so other pages may hold these words too."
             )
         elif not complete and start:
             hints.append(
-                "The talks and documents in this archive are still being read "
-                f"({index.progress:.0%} done). Search again shortly for more."
+                f"This archive is still being read ({index.progress:.0%} done). "
+                "Search again shortly for more."
             )
-        return _Added(len(found), " ".join(hints), complete)
+        searched = start or complete
+        return _Added(len(found), " ".join(hints), complete, searched)
 
     def _alt_spellings_from_title_index(
         self, validated_path: Path, query: str, *, limit: int
