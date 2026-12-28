@@ -68,14 +68,13 @@ def map_view(server: "OpenZimMcpServer") -> Apps:
                     ),
                 )
             operations = server.zim_operations
-            path: Optional[str] = zim_file_path
-            if path is None:
+            maps = [zim_file_path] if zim_file_path is not None else None
+            if maps is None:
                 maps = await asyncio.to_thread(operations.map_archives)
-                if len(maps) != 1:
-                    return _which_map(maps)
-                path = maps[0]
+            if len(maps) != 1:
+                return _which_map(maps)
             text, drawn = await asyncio.to_thread(
-                operations.show_on_map, path, query, limit=limit, offset=offset
+                operations.show_on_map, maps[0], query, limit=limit, offset=offset
             )
             return CallToolResult(
                 content=[TextContent(type="text", text=text)], structured_content=drawn

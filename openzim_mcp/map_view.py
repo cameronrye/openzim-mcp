@@ -6,9 +6,29 @@ down the places and the way it names, so that the map shows what the text says.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Protocol, Sequence, Tuple
 
 Point = Tuple[float, float]
+
+
+class Listed(Protocol):
+    """A place in a list, as the answers write one."""
+
+    @property
+    def label(self) -> str:
+        """Its name."""
+
+    @property
+    def kind(self) -> str:
+        """What it is."""
+
+    @property
+    def lat(self) -> float:
+        """Its latitude."""
+
+    @property
+    def lon(self) -> float:
+        """Its longitude."""
 
 
 class Drawing:
@@ -30,6 +50,12 @@ class Drawing:
         if main:
             place["main"] = True
         self.places.append(place)
+
+    def mark_listed(self, items: Iterable[Listed]) -> None:
+        """Add the places of a list. One without a name says so in the text."""
+        for item in items:
+            name = "" if item.label == "Unnamed" else item.label
+            self.mark(name, item.kind, (item.lat, item.lon))
 
     def data(self, archive: str) -> Dict[str, Any]:
         """The drawing as the page takes it.

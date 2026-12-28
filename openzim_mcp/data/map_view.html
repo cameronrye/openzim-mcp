@@ -24,19 +24,19 @@
   .full #frame { height: 100vh; border-radius: 0; }
   .full #map { touch-action: none; }
   .text #frame { height: auto; background: #f6f4ef; color: #333; }
-  .text #note { position: static; max-width: none; background: none; color: inherit; white-space: pre-line; }
+  .text #note { display: block; position: static; max-width: none; background: none; color: inherit; white-space: pre-line; }
   .text.dark #frame { background: #1f2226; color: #d8dade; }
 </style>
 </head>
 <body>
 <div id="frame">
-  <canvas id="map" tabindex="0" role="img" aria-label="Map"></canvas>
+  <canvas id="map" tabindex="0" role="application" aria-label="Map"></canvas>
   <div id="buttons">
     <button id="in" aria-label="Zoom in">+</button>
     <button id="out" aria-label="Zoom out">−</button>
     <button id="full" hidden aria-label="Full screen">⤢</button>
   </div>
-  <p id="note" hidden role="status"></p>
+  <output id="note" hidden></output>
   <div id="credit">© OpenStreetMap contributors</div>
 </div>
 <script>
@@ -282,7 +282,8 @@ function fields(bytes, take) {
       take(Math.floor(key / 8), number());
       continue;
     }
-    const size = type === 2 ? number() : type === 1 ? 8 : 4;
+    const fixed = type === 1 ? 8 : 4;
+    const size = type === 2 ? number() : fixed;
     take(Math.floor(key / 8), bytes.subarray(at, at + size));
     at += size;
   }
@@ -554,8 +555,8 @@ function drawNames(cells, colors) {
     drawPin(x, y, found.main ? "#d63b3b" : "#2f6fed");
     taken.push({ x, y: y - 12, wide: 11, high: 14 });
   }
-  const first = ({ found }) => (found === chosen ? 0 : found.main ? 1 : 2);
-  for (const { found, x, y } of [...pins].sort((a, b) => first(a) - first(b))) {
+  const weight = ({ found }) => (found === chosen ? 2 : 0) + (found.main ? 1 : 0);
+  for (const { found, x, y } of [...pins].sort((a, b) => weight(b) - weight(a))) {
     place(found.label, x, y + 13, 12, true, found === chosen || found.main);
   }
   if (view.zoom > 14) for (const cell of cells) writeStreets(cell, taken, isFree, write);
@@ -608,7 +609,7 @@ function writePlaces(cells, place) {
   names.sort((a, b) => a.order - b.order || a.rank - b.rank);
   for (const { order, name, at } of names) {
     if (order > 5 && view.zoom <= 13) continue;
-    place(name, ...at, order < 3 ? 15 : order < 4 ? 13 : 11, order < 4);
+    place(name, ...at, [15, 15, 15, 13][order] ?? 11, order < 4);
   }
 }
 

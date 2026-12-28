@@ -569,12 +569,7 @@ class _MapMixin:
                     f"`{_example_question(question, bounds)}`.{lookup.note}"
                 )
             if drawing is not None:
-                if question.ask in ("far", "route"):
-                    drawing.mark(starts[0].label, starts[0].kind, starts[0].point)
-                of_these = places if question.ask == "where" else places[:1]
-                for place in of_these:
-                    main = place is places[0]
-                    drawing.mark(place.label, place.kind, place.point, main=main)
+                _mark_asked(drawing, question, starts, places)
             if question.ask == "far":
                 return render_far(question, starts[0], places[0])
             if question.ask == "where":
@@ -776,6 +771,19 @@ def _namesakes(places: List[NamedPlace]) -> str:
         f"\n\nOther places with that name: {listed}. "
         "Ask again with the coordinates of the one you meant."
     )
+
+
+def _mark_asked(
+    drawing: Drawing,
+    question: MapQuestion,
+    starts: List[NamedPlace],
+    places: List[NamedPlace],
+) -> None:
+    """Draw the places a question names, all that share a name for a "where"."""
+    if question.ask in ("far", "route"):
+        drawing.mark(starts[0].label, starts[0].kind, starts[0].point)
+    for place in places if question.ask == "where" else places[:1]:
+        drawing.mark(place.label, place.kind, place.point, main=place is places[0])
 
 
 def _render_near(

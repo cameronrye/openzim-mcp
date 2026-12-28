@@ -3,12 +3,26 @@
 // `openMap()` returns the page as a chat sees it: what it sends, and ways to
 // answer it, to move the pointer over it, and to look at what it drew.
 
-import { readFileSync } from "node:fs";
-import vm from "node:vm";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const html = readFileSync(process.env.MAP_VIEW_PAGE, "utf8");
 const script = html.match(/<script>([\s\S]*)<\/script>/)[1];
 const tiles = JSON.parse(readFileSync(process.env.MAP_VIEW_TILES, "utf8"));
+
+// What the page finds around it. Its script becomes a function of these, so that
+// every test gets a page of its own.
+const AROUND = [
+  "window", "self", "parent", "document", "addEventListener", "requestAnimationFrame", "setTimeout",
+  "clearTimeout", "performance", "matchMedia", "navigator", "ResizeObserver", "Path2D", "devicePixelRatio",
+];
+const folder = mkdtempSync(join(tmpdir(), "map-view-"));
+const file = join(folder, "page.mjs");
+writeFileSync(file, `export default function (${AROUND.join(", ")}) {${script}\n}\n`);
+const { default: run } = await import(pathToFileURL(file));
+rmSync(folder, { recursive: true });
 
 const DOTS = 2;
 
@@ -209,12 +223,9 @@ export async function openMap({ context = {}, width = 760, serve, chat } = {}) {
     },
     Path2D: FakePath,
     devicePixelRatio: DOTS,
-    atob,
-    TextDecoder,
-    console,
   };
   world.window = world.self = world;
-  vm.runInNewContext(script, world);
+  run(...AROUND.map((name) => world[name]));
   await page.rest();
   return page;
 }

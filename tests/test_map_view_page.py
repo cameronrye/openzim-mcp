@@ -128,12 +128,14 @@ def test_the_page_in_a_chat(tmp_path: Path) -> None:
         "MAP_VIEW_TILES": str(tmp_path / "tiles.json"),
         "MAP_VIEW_SPOTS": json.dumps(_spots()),
     }
+    # Without `--test`, which runs the file in a process of its own: a page that
+    # never finishes would outlive the timeout there.
     run = subprocess.run(  # nosec B603
-        [node, "--test", "--test-reporter=tap", str(JS / "map_view.test.mjs")],
+        [node, "--test-reporter=tap", str(JS / "map_view.test.mjs")],
         env=env,
         capture_output=True,
         encoding="utf-8",
-        timeout=120,
+        timeout=60,
     )
     assert run.returncode == 0, run.stdout[-6_000:] + run.stderr[-2_000:]
     # They ran, and none was skipped.

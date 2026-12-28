@@ -425,7 +425,8 @@ class TestCallingIt:
         server = _server(tmp_path)
         result = await _call(server, "zim_map", query="West")
         assert result.is_error
-        assert str(one) in _text(result) and str(two) in _text(result)
+        message = json.loads(_text(result))["message"]
+        assert str(one) in message and str(two) in message
         result = await _call(server, "zim_map", query="West", zim_file_path=str(two))
         assert result.structured_content["archive"] == str(two)
 
