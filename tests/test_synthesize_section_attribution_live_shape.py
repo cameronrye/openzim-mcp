@@ -116,7 +116,7 @@ def test_pre_h1_chrome_passage_falls_back_to_first_section(
     BM25 snippets drop to entry-level citation."""
     html = """\
 <html><body>
-<nav><a href="../">Home</a> | <a href="../about/">About</a></nav>
+<div><a href="../">Home</a> | <a href="../about/">About</a></div>
 <h1 id="firstHeading">Big Rapids, Michigan</h1>
 <p><b>Big Rapids</b> is a city.</p>
 <h2 id="Notable_people">Notable people</h2>

@@ -516,6 +516,8 @@ What these answers cannot do:
 - `in` a town means near its centre, not inside its boundary.
 - A map lists only what OpenStreetMap has and the archive kept, so "none on this map" does not prove that there are none.
 
+**Copied websites.** Where a page marks its content (`<article>`, `<main>` or `role="main"`), only that is returned. Where it does not, the parts marked as the site's own are left out: menus, the site's header, cookie notices, closed pop-ups, "skip to content" links and the trail of links to the page. This goes by the page's markup, never by its wording, so a menu that is not marked as one stays. A page of which hardly anything would be left is returned whole. The same text is used for summaries, snippets and links.
+
 ---
 
 ### `zim_get_section`
