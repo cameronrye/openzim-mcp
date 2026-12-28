@@ -360,6 +360,21 @@ def _find_places(
     return []
 
 
+def _is_surely(name: str, places: List[NamedPlace]) -> bool:
+    """Whether ``places`` are what somebody who says ``name`` has in mind.
+
+    A map has a butcher called London and a street called after Rome. Its towns,
+    a kind of place ("the airport") and a whole name of several words are meant.
+    """
+    wanted = fold_name(name).removeprefix("the ")
+    if is_kind(wanted):
+        return True
+    called = [
+        place for place in places if wanted in map(fold_name, place.label.split(" / "))
+    ]
+    return any(" " in wanted or place.kind in TOWN_CLASSES for place in called)
+
+
 def _in_index(lookup: _Lookup, name: str, *, whole: bool = False) -> List[NamedPlace]:
     """What the index has by that name; with ``whole``, by exactly that name."""
     map_index = lookup.wait()
@@ -619,28 +634,33 @@ class _MapMixin:
 
     def map_knows(
         self, archive: Archive, path: Path, question: MapQuestion, *, wait: bool
-    ) -> bool:
-        """Whether a map covers the places a question names.
+    ) -> Optional[List[str]]:
+        """Whether a map covers the places a question names: ``None`` if not.
 
-        Without ``wait``, a map that was not indexed yet knows its towns and
-        landmarks only.
+        Otherwise, those of them that may well mean something else. Without
+        ``wait``, a map that was not indexed yet knows its towns and landmarks
+        only.
         """
         bounds = _map_bounds(archive)
         if bounds is None:
-            return False
+            return None
         lookup = _Lookup(self._map_indexes, archive, path, start=wait)
         names = [question.place]
         if question.ask in ("far", "route") and question.what:
             names.append(question.what)
+        doubtful = []
         for name in names:
             point = parse_coordinates(name)
-            if not (
-                bounds.cover(*point)
-                if point
-                else _find_places(archive, bounds, name, lookup)
-            ):
-                return False
-        return True
+            if point:
+                if not bounds.cover(*point):
+                    return None
+                continue
+            places = _find_places(archive, bounds, name, lookup)
+            if not places:
+                return None
+            if not _is_surely(name, places):
+                doubtful.append(name)
+        return doubtful
 
     def show_on_map(
         self,

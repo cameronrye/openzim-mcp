@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import time
 from pathlib import Path
 from typing import (
@@ -13,7 +14,9 @@ from typing import (
     Dict,
     Iterable,
     List,
+    NamedTuple,
     Optional,
+    Sequence,
     Tuple,
 )
 
@@ -23,12 +26,14 @@ import openzim_mcp.zim_operations as _zim_ops_mod
 from openzim_mcp.archive_types import detect_archive_type
 from openzim_mcp.bundle import open_archive_token
 from openzim_mcp.library import (
+    DICTIONARY_LAST,
     About,
     Fit,
     Page,
     archive_names,
     described,
     fit,
+    meaning_asked,
     subject,
     without_its_name,
 )
@@ -55,8 +60,20 @@ _BY_TITLE = 5
 # away, a page about it tells better: there is a street called Moon.
 _ON_THE_MAP = {"near": 3.0, "route": 3.0}
 _ALSO_ON_THE_MAP = 1.5
+# Something there has the name, and so has a page of another archive.
+_MAYBE_ON_THE_MAP = 0.6
+_IS_CALLED_THAT = 0.9
 _DESCRIBES = ("Name", "Title", "Description", "Language", "Creator", "Scraper", "Tags")
 _MOST_METADATA = 2_000
+
+
+class OnTheMap(NamedTuple):
+    """What a map has for a question about places."""
+
+    found: Optional[Fit]
+    # The archives with a page called what the map only has a shop or a street
+    # for.
+    elsewhere: Sequence[Fit] = ()
 
 
 def _about(archive: Archive, name: str) -> About:
@@ -135,7 +152,7 @@ class _LibraryMixin:
 
         def map_knows(
             self, archive: Archive, path: Path, question: MapQuestion, *, wait: bool
-        ) -> bool:
+        ) -> Optional[List[str]]:
             """Resolve via ``ZimOperations`` on the concrete coordinator."""
 
     def _each_archive(
@@ -166,39 +183,61 @@ class _LibraryMixin:
     def fitting_archives(self, query: str, asked: Optional[str] = None) -> List[Fit]:
         """The archives that have something for ``query``, the best first.
 
-        ``asked`` is the whole question where ``query`` is only a part of it.
+        ``asked`` is the whole question where ``query`` is only its subject.
         """
         asked = asked or query
-        text = subject(query)
+        meaning = meaning_asked(asked)
         question = parse_map_question(asked)
-        maps: List[Path] = []
+        maps: Dict[Path, OnTheMap] = {}
 
         def look(archive: Archive, path: Path) -> Optional[Fit]:
             about = self._about(archive, path)
             if question and about.is_map:
-                maps.append(path)
-                if self.map_knows(archive, path, question, wait=False):
-                    score = _ON_THE_MAP.get(question.ask, _ALSO_ON_THE_MAP)
-                    return Fit(str(path), score, whole=True)
-            return self._fit(archive, path, about, text, asked)
+                maps[path] = self._on_the_map(archive, path, question, wait=False)
+                if maps[path].found:
+                    return maps[path].found
+            return self._fit(archive, path, about, query, meaning=meaning)
 
-        fits = self._each_archive(look)
-        if not question or len(maps) != 1 or not _only_for_a_map(question):
-            return fits
-        path = maps[0]
-        if any(found.archive == str(path) for found in fits):
-            return fits
-        # Its streets can only be found once it has been indexed.
-        with _zim_ops_mod.zim_archive(path) as archive:
-            if self.map_knows(archive, path, question, wait=True):
-                score = _ON_THE_MAP.get(question.ask, _ALSO_ON_THE_MAP)
-                fits.append(Fit(str(path), score, whole=True))
-        return sorted(fits, key=lambda found: -found.score)
+        fits = {fit.archive: fit for fit in self._each_archive(look)}
+        if question and len(maps) == 1 and (not fits or _only_for_a_map(question)):
+            path, seen = next(iter(maps.items()))
+            if not seen.found:
+                # Its streets can only be found once it has been indexed.
+                with _zim_ops_mod.zim_archive(path) as archive:
+                    seen = self._on_the_map(archive, path, question, wait=True)
+                maps[path] = seen
+                if seen.found:
+                    fits[str(path)] = seen.found
+        for seen in maps.values():
+            for titled in seen.elsewhere:
+                if fits.get(titled.archive, titled).score <= titled.score:
+                    fits[titled.archive] = titled
+        return sorted(fits.values(), key=lambda fit: -fit.score)
+
+    def _on_the_map(
+        self, archive: Archive, path: Path, question: MapQuestion, *, wait: bool
+    ) -> OnTheMap:
+        """How well a map fits a question about places, if it knows them."""
+        doubtful = self.map_knows(archive, path, question, wait=wait)
+        if doubtful is None:
+            return OnTheMap(None)
+        for name in doubtful:
+            name = re.sub(r"^the\s+", "", name, flags=re.IGNORECASE)
+            titled = [
+                fit._replace(score=_IS_CALLED_THAT + fit.score / 100, instead=name)
+                for fit in self.archives_with(name)
+                if fit.archive != str(path)
+            ]
+            if titled:
+                return OnTheMap(Fit(str(path), _MAYBE_ON_THE_MAP), titled)
+        score = _ON_THE_MAP.get(question.ask, _ALSO_ON_THE_MAP)
+        return OnTheMap(Fit(str(path), score, whole=True))
 
     def _fit(
-        self, archive: Archive, path: Path, about: About, text: str, asked: str
+        self, archive: Archive, path: Path, about: About, query: str, *, meaning: bool
     ) -> Optional[Fit]:
-        """How well the pages of one archive answer ``asked``, by its ``text``."""
+        """How well the pages of one archive fit ``query``."""
+        text = subject(query)
         instead = ""
         pages, matches = _best_pages(archive, text)
         if not pages:
@@ -212,7 +251,7 @@ class _LibraryMixin:
             more, count = passages.find(text, known, _BY_TITLE)
             pages += [Page(passage.path, passage.title) for passage in more]
             matches += count
-        found = fit(str(path), asked, about, pages, matches)
+        found = fit(str(path), query, about, pages, matches, meaning=meaning)
         return found._replace(instead=instead) if found else None
 
     def archives_with(
@@ -226,6 +265,7 @@ class _LibraryMixin:
         wanted = fold_name(name.replace("_", " "))
         if not wanted:
             return []
+        is_path = "_" in name or "/" in name
 
         def look(archive: Archive, path: Path) -> Optional[Fit]:
             paths = [
@@ -249,8 +289,13 @@ class _LibraryMixin:
             if not pages:
                 return None
             # The larger archive has more to say about the same thing.
-            size = math.log1p(archive.article_count) / 100
-            return Fit(str(path), 1.0 + by_path + size, (pages[0],), whole=True)
+            score = 1.0 + math.log1p(archive.article_count) / 100
+            if by_path:
+                # "diabetes" is where a dictionary has it, and what people type.
+                score += 1.0 if is_path else 0.1
+            if self._about(archive, path).dictionary:
+                score -= DICTIONARY_LAST
+            return Fit(str(path), score, (pages[0],), whole=True)
 
         return self._each_archive(look, only)
 
