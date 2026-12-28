@@ -6,6 +6,8 @@ import base64
 import gzip
 import json
 import math
+import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -18,6 +20,8 @@ from mcp.types import CallToolResult, TextContent, TextResourceContents
 from openzim_mcp.config import OpenZimMcpConfig
 from openzim_mcp.exceptions import OpenZimMcpValidationError
 from openzim_mcp.map_routes import _thinned
+from openzim_mcp.map_view import place_in, without_the_map
+from openzim_mcp.mapindex.registry import IndexState
 from openzim_mcp.server import OpenZimMcpServer
 from openzim_mcp.tools.zim_map import _which_map
 from openzim_mcp.zim_operations import ZimOperations
@@ -196,6 +200,79 @@ class TestWhatIsDrawn:
         assert 'No place called "Atlantis" on this map' in text
         assert data is None
 
+    @pytest.mark.parametrize("indexed", [True, False])
+    @pytest.mark.parametrize(
+        "query",
+        ["how far is Atlantis from West", "how far is West from Atlantis"],
+    )
+    def test_the_place_that_is_missing_is_the_one_named(
+        self, tmp_path: Path, query: str, indexed: bool
+    ) -> None:
+        zim = _town(tmp_path, indexed=indexed)
+        text, data = make_zim_ops(str(tmp_path)).show_on_map(str(zim), query)
+        assert 'No place called "Atlantis" on this map' in text
+        assert data is None
+
+    @pytest.mark.parametrize("indexed", [True, False])
+    @pytest.mark.parametrize("query", ["Atlantis", "cafes near Atlantis"])
+    def test_a_map_not_fully_searched_says_so(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        query: str,
+        indexed: bool,
+    ) -> None:
+        zim = _town(tmp_path, indexed=indexed)
+        ops = make_zim_ops(str(tmp_path))
+        monkeypatch.setattr(
+            ops._map_indexes,
+            "get",
+            lambda *_args, **_options: IndexState(None, "building"),
+        )
+        text, _data = ops.show_on_map(str(zim), query)
+        assert "still being indexed" in text
+
+    @pytest.mark.parametrize("indexed", [True, False])
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "tell me about West",
+            "what is West",
+            "What's West?",
+            "map of West",
+            "a map of West",
+            "show me West",
+            "show me a map of West",
+            "show me West on the map",
+            "show West on a map",
+            "where is West on the map?",
+        ],
+    )
+    def test_other_ways_to_ask_for_a_place(
+        self, tmp_path: Path, query: str, indexed: bool
+    ) -> None:
+        zim = _town(tmp_path, indexed=indexed)
+        _text, data = make_zim_ops(str(tmp_path)).show_on_map(str(zim), query)
+        assert _names(data) == [("West", True)]
+
+    def test_a_name_that_begins_like_a_request(self) -> None:
+        assert without_the_map("Show Low") == "Show Low"
+        assert without_the_map("Map Room") == "Map Room"
+        assert place_in("What Cheer") == "What Cheer"
+
+    def test_a_query_of_nothing_but_marks(
+        self, ops: ZimOperations, town_zim: Path
+    ) -> None:
+        text, data = ops.show_on_map(str(town_zim), "???")
+        assert 'No place called "???" on this map' in text and data is None
+
+    def test_other_ways_to_ask_for_what_is_near(
+        self, ops: ZimOperations, town_zim: Path
+    ) -> None:
+        asked = ops.show_on_map(str(town_zim), "cafes near West")
+        for query in ("show me cafes near West on a map", "map of cafes near West"):
+            assert ops.show_on_map(str(town_zim), query) == asked
+
     def test_what_the_map_does_not_cover_is_not_drawn(
         self, ops: ZimOperations, town_zim: Path
     ) -> None:
@@ -258,6 +335,18 @@ class TestTiles:
         self, ops: ZimOperations, town_zim: Path
     ) -> None:
         assert ops.map_tile(str(town_zim), 14, 0, 0) == b""
+
+    def test_a_tile_too_large_to_draw_is_left_out(self, tmp_path: Path) -> None:
+        """The largest of the real maps tried takes 1.6 MB."""
+        packed = {size: gzip.compress(bytes(size)) for size in (3_000_000, 5_000_000)}
+        rows = [
+            (f"tiles/{z}/0/0.pbf", str(z), TILE_MIME, body)
+            for z, body in enumerate(packed.values())
+        ]
+        zim = str(write_zim(tmp_path / "large.zim", rows))
+        ops = make_zim_ops(str(tmp_path))
+        assert len(ops.map_tile(zim, 0, 0, 0)) == 3_000_000
+        assert ops.map_tile(zim, 1, 0, 0) == b""
 
     @pytest.mark.parametrize("tile", [(-1, 0, 0), (0, 1, 0), (2, 0, 4), (99, 0, 0)])
     def test_no_such_tile(
@@ -389,6 +478,37 @@ class TestWhoIsOfferedIt:
         # A new version brings a new page, so it is not kept like an archive's.
         assert result.ttl_ms is None or result.ttl_ms <= 60_000
 
+    @pytest.mark.asyncio
+    async def test_a_list_that_may_change_is_not_kept_long(
+        self, tmp_path: Path
+    ) -> None:
+        """A map may be added at any time, and a chat that kept the list misses it."""
+        _articles(tmp_path)
+        server = _server(tmp_path)
+        async with Client(server.mcp, extensions=[APPS]) as client:
+            assert (await client.list_tools()).ttl_ms == 60_000
+        async with Client(server.mcp) as client:
+            assert (await client.list_tools()).ttl_ms == 3_600_000
+
+    @pytest.mark.asyncio
+    async def test_slow_archives_do_not_hold_up_the_list(
+        self, town_zim: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A chat waits for the list before it does anything."""
+        server = _server(town_zim.parent)
+        go_on = threading.Event()
+        monkeypatch.setattr("openzim_mcp.mcp_envelope._VIEWS_WAIT_S", 0.05)
+        monkeypatch.setattr(
+            server.zim_operations, "map_archives", lambda: go_on.wait(20) and []
+        )
+        started = time.monotonic()
+        try:
+            # Offered: without a map it says so, and with one it is not missed.
+            assert MAP_TOOLS <= set(await _tools(server))
+            assert time.monotonic() - started < 5
+        finally:
+            go_on.set()
+
 
 class TestCallingIt:
     @pytest.mark.asyncio
@@ -398,6 +518,9 @@ class TestCallingIt:
         )
         assert not result.is_error
         assert "Cafe 0" in _text(result)
+        # Names in it come from the archive, as in an answer of `zim_query`.
+        assert _text(result).startswith("<retrieved_archive_content>")
+        assert _text(result).endswith("</retrieved_archive_content>")
         data = result.structured_content
         assert data["archive"] == str(town_zim) and len(data["places"]) == 5
 
@@ -417,7 +540,8 @@ class TestCallingIt:
     async def test_a_place_that_is_not_there(self, town_zim: Path) -> None:
         result = await _call(_server(town_zim.parent), "zim_map", query="Atlantis")
         assert not result.is_error and result.structured_content is None
-        assert "No place called" in _text(result)
+        # The page shows this to the user as it is.
+        assert _text(result).startswith("No place called")
 
     @pytest.mark.asyncio
     async def test_with_several_maps_one_is_named(self, tmp_path: Path) -> None:

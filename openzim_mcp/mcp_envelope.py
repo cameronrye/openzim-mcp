@@ -103,6 +103,8 @@ _ENTRY_URI_MARKER = "/entry/"
 # Pages a chat opens for a tool (MCP Apps). They come with the server, and a new
 # version of it may bring a page that reads other data.
 _VIEW_SCHEME = "ui://"
+_VIEWS_TTL_MS = 60_000
+_VIEWS_WAIT_S = 3.0
 
 # The exact keys ``responses.tool_error`` always sets. Matching all three (and
 # ``error is True`` by identity, not truthiness) keeps an ordinary payload that
@@ -457,12 +459,16 @@ class EnvelopeAwareMCPServer(MCPServer):
         """Add the tools that open a view, for a client that can show one.
 
         For any other they would be a second way to ask what ``zim_query``
-        answers. They cost nothing either while there is nothing to show.
+        answers. They cost nothing either while there is nothing to show, which
+        may change at any time, so this list is not for keeping long.
         Overrides a private method for the reason ``_handle_read_resource``
         gives: the public ``list_tools`` does not say who is asking.
         """
         result = await super()._handle_list_tools(ctx, params)
-        if client_supports_apps(ctx) and await asyncio.to_thread(self._has_views):
+        if not client_supports_apps(ctx):
+            return result
+        result = result.model_copy(update={"ttl_ms": _VIEWS_TTL_MS})
+        if await self._may_have_views():
             views = [
                 MCPTool(
                     name=tool.name,
@@ -475,6 +481,19 @@ class EnvelopeAwareMCPServer(MCPServer):
             ]
             result = result.model_copy(update={"tools": [*result.tools, *views]})
         return result
+
+    async def _may_have_views(self) -> bool:
+        """Whether there is something to show, or no telling yet.
+
+        A client does nothing before it has the list, and the first look into
+        every archive of a large collection takes a while. It goes on after this
+        has stopped waiting, so that the next list knows.
+        """
+        look = asyncio.to_thread(self._has_views)
+        try:
+            return await asyncio.wait_for(look, _VIEWS_WAIT_S)
+        except TimeoutError:
+            return True
 
     async def list_resources(self) -> list[MCPResource]:
         """The resources to read, without the pages of the tools that open one."""

@@ -81,7 +81,7 @@ function fakeElement(id, drawn, size) {
     hidden: html.includes(`id="${id}" hidden`) || new RegExp(`id="${id}"[^>]*hidden`).test(html),
     style: {},
     dataset: {},
-    textContent: "",
+    textContent: html.match(new RegExp(`id="${id}"[^>]*>([^<]*)`))?.[1] ?? "",
     title: "",
     attributes: {},
     get clientWidth() {
@@ -90,8 +90,9 @@ function fakeElement(id, drawn, size) {
     get clientHeight() {
       return size.height;
     },
+    // A line of text, or two when there is less room for it.
     get offsetHeight() {
-      return 60;
+      return size.width < 400 ? 100 : 60;
     },
     getContext: () => fakeContext(drawn),
     setAttribute(name, value) {
@@ -109,7 +110,7 @@ function fakeElement(id, drawn, size) {
   };
 }
 
-export const rich = tiles.rich;
+export const { rich, crowd, heavy } = tiles;
 
 export const settle = async () => {
   for (let n = 0; n < 30; n++) await new Promise((done) => setImmediate(done));
@@ -203,6 +204,7 @@ export async function openMap({ context = {}, width = 760, serve, chat } = {}) {
       result = (serve ?? fromMap)(params.arguments, fromMap);
     }
     if (result === null) return;
+    if (result?.error) return page.say({ jsonrpc: "2.0", id, error: result.error });
     page.say({ jsonrpc: "2.0", id, result });
   }
   const world = {

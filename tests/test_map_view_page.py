@@ -20,9 +20,13 @@ from typing import Any, Dict, List, Tuple
 import pytest
 
 from ._map_archive_helpers import (
+    EXTENT,
     LINE,
     POINT,
     POLYGON,
+    _field,
+    _uint,
+    _varint,
     layer,
     pixel,
     point_tiles,
@@ -42,12 +46,31 @@ def _tiles() -> Dict[str, str]:
     for path, _t, _m, body in point_tiles({"place": [(*at(-450, 0), village)]}, 14):
         rows[path] = rows.get(path, b"") + body
     rows["tiles/rich.pbf"] = _rich_tile()
+    border = (LINE, [(0, 0), (9, 9)], {"admin_level": 2})
+    rows["tiles/heavy.pbf"] = layer("x" * 1_000_000, [])
+    rows["tiles/crowd.pbf"] = layer("boundary", [border] * 60_000)
     return {
         path.removeprefix("tiles/")
         .removesuffix(".pbf"): base64.b64encode(body)
         .decode()
         for path, body in rows.items()
     }
+
+
+def _rings(name: str, *rings: List[Tuple[int, int]]) -> bytes:
+    """A layer with one area of several rings, each of them ended."""
+    steps, x, y = b"", 0, 0
+    for ring in rings:
+        for n, point in enumerate(ring):
+            if n < 2:
+                steps += _varint(9 if n == 0 else (len(ring) - 1) << 3 | 2)
+            for step in (point[0] - x, point[1] - y):
+                steps += _varint(step << 1 ^ step >> 31)
+            x, y = point
+        steps += _varint(15)
+    area = _uint(3, POLYGON) + _field(4, steps)
+    body = _field(1, name.encode()) + _field(2, area)
+    return _field(3, body + _uint(5, EXTENT) + _uint(15, 2))
 
 
 def _rich_tile() -> bytes:
@@ -95,7 +118,12 @@ def _rich_tile() -> bytes:
             (POINT, line((-250, 208)), {"class": "town", "name": "Below"}),
         ],
     }
-    return b"".join(layer(name, features) for name, features in layers.items())
+    house = _rings(
+        "building",
+        line((200, 50), (300, 50), (300, 150), (200, 150)),
+        line((225, 75), (225, 125), (275, 125), (275, 75)),
+    )
+    return house + b"".join(layer(*named) for named in layers.items())
 
 
 def _spots() -> Dict[str, Any]:

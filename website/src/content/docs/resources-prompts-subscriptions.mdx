@@ -285,7 +285,7 @@ The watcher runs under the HTTP transport (`--transport http`) only, so that is 
 
 > **`zim://files` is not a `resourceSubscriptions` target.** Membership changes arrive as `notifications/resources/list_changed`, which carries no URI; a stream that lists `zim://files` under `resourceSubscriptions` is acknowledged and then never hears anything. Re-read `zim://files` on each `list_changed`. (Before 2026-07-28 both kinds of change were flattened into an `updated` for `zim://files`, because `resources/subscribe` gave clients no way to ask about list membership.)
 
-`toolsListChanged` and `promptsListChanged` are accepted and acknowledged, but OpenZIM MCP never fires them — the tool and prompt surfaces are fixed at startup by `--mode`.
+`toolsListChanged` and `promptsListChanged` are accepted and acknowledged, but OpenZIM MCP never fires them — the tool and prompt surfaces are fixed at startup by `--mode`. The exception is the [map in the chat](/openzim-mcp/docs/api-reference/#map-archives), offered from the moment a map archive is there to clients that can show it. Their tool list says it may be kept for a minute, not an hour.
 
 ### Configuration
 

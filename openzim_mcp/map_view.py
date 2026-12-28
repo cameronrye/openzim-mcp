@@ -6,9 +6,31 @@ down the places and the way it names, so that the map shows what the text says.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, Iterable, List, Protocol, Sequence, Tuple
 
 Point = Tuple[float, float]
+
+# What people say around a question when they want to see the answer.
+_ON_A_MAP = re.compile(r" on (?:a|the) map$", re.IGNORECASE)
+_MAP_OF = re.compile(r"^(?:show me )?(?:(?:a|the) )?map of |^show me ", re.IGNORECASE)
+_SHOW = re.compile(r"^show (?:me )?", re.IGNORECASE)
+_ABOUT = re.compile(r"^(?:tell me about|what is|what['’]s) ", re.IGNORECASE)
+
+
+def without_the_map(query: str) -> str:
+    """The question in "show me cafes near West on a map"."""
+    asked = " ".join(query.split()).rstrip("? ") or query
+    plain = _ON_A_MAP.sub("", asked)
+    if plain != asked:
+        # Without that ending it may begin a name: Show Low is a town.
+        plain = _SHOW.sub("", plain)
+    return _MAP_OF.sub("", plain)
+
+
+def place_in(query: str) -> str:
+    """The place in a query that asks nothing a map answers: "what is West"."""
+    return _ABOUT.sub("", query)
 
 
 class Listed(Protocol):
