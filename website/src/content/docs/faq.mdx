@@ -277,7 +277,7 @@ Yes, via `zim_get(entry_paths=[...])`. Up to 50 entries per call with per-entry 
 
 ### Is binary content (PDFs, images) supported?
 
-Yes. `zim_get(entry_path=..., binary=True)` returns a PNG, JPEG, GIF or WebP as an image the model can look at, and any other file as base64 with metadata. In simple mode, ask for it by name: `get image I/Logo.png`. For direct browser/MCP-client rendering, use the `zim://{name}/entry/{path}` resource template — it serves entries with their native MIME type. Note clients must URL-encode `/` as `%2F` in the path segment.
+Yes. A PDF reads as text, page by page, with a plain `zim_get(entry_path=...)`. `zim_get(entry_path=..., binary=True)` returns a PNG, JPEG, GIF or WebP as an image the model can look at, and any other file as base64 with metadata. In simple mode, ask for it by name: `get image I/Logo.png`. For direct browser/MCP-client rendering, use the `zim://{name}/entry/{path}` resource template — it serves entries with their native MIME type. Note clients must URL-encode `/` as `%2F` in the path segment.
 
 ### How do I integrate with my application?
 

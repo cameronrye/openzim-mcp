@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, cast
 from libzim.reader import Archive  # type: ignore[import-untyped]
 
 import openzim_mcp.zim_operations as _zim_ops_mod
+from openzim_mcp.app_pages import full_page, served_as
 from openzim_mcp.constants import NAMESPACE_MAX_ENTRIES, NAMESPACE_MAX_SAMPLE_SIZE
 from openzim_mcp.exceptions import (
     OpenZimMcpArchiveError,
@@ -1407,6 +1408,13 @@ class _NamespaceMixin:
             "results_may_be_incomplete": False,
         }
 
+    def _is_hidden_asset(self, path: str, content_type: Optional[str] = None) -> bool:
+        """Whether a browse leaves this entry out. A PDF is there to be read."""
+        name = path.lower().endswith(".pdf")
+        if name or (content_type or "").startswith("application/pdf"):
+            return False
+        return self._is_non_article_target(path, content_type)
+
     def _browse_new_scheme_c_paginated(
         self,
         archive: Archive,
@@ -1449,7 +1457,7 @@ class _NamespaceMixin:
             _scan_fill_c_namespace(
                 total,
                 _get_path,
-                self._is_non_article_target,
+                self._is_hidden_asset,
                 limit,
                 offset,
                 include_assets=include_assets,
@@ -1578,7 +1586,7 @@ class _NamespaceMixin:
 
         entry = archive.get_entry_by_path(entry_path)
         title = entry.title or entry_path
-        preview, content_type = self._render_entry_preview(entry, entry_path)
+        preview, content_type = self._render_entry_preview(archive, entry, entry_path)
         return {
             "path": entry_path,
             "title": title,
@@ -1610,7 +1618,9 @@ class _NamespaceMixin:
         entry = best_effort_redirect_chain(entry)
         title = getattr(entry, "title", None) or "Main Page"
         try:
-            preview, content_type = self._render_entry_preview(entry, "W/mainPage")
+            preview, content_type = self._render_entry_preview(
+                archive, entry, "W/mainPage"
+            )
         except Exception:
             preview, content_type = "", "text/html"
         return {
@@ -1675,7 +1685,9 @@ class _NamespaceMixin:
             "preview": preview,
         }
 
-    def _render_entry_preview(self, entry: Any, entry_path: str) -> Tuple[str, str]:
+    def _render_entry_preview(
+        self, archive: Archive, entry: Any, entry_path: str
+    ) -> Tuple[str, str]:
         """Return (preview_text, content_type) for a regular entry.
 
         The render is scoped to the page's main-content landmark, exactly
@@ -1713,9 +1725,14 @@ class _NamespaceMixin:
         try:
             item = entry.get_item()
             content_type = item.mimetype or "unknown"
-            if item.mimetype and item.mimetype.startswith("text/"):
+            shown_as = served_as(item.mimetype or "")
+            if shown_as.startswith("text/"):
+                # The served path: ``W/mainPage`` stands for another entry.
+                path = getattr(entry, "path", None) or entry_path
+                raw = bytes(item.content)
+                raw = full_page(archive, path, item.mimetype, raw, pages=1)
                 content = self.content_processor.process_mime_content(
-                    bytes(item.content), item.mimetype, scope_main_content=True
+                    raw, shown_as, scope_main_content=True
                 )
                 preview = self.content_processor.create_snippet(
                     content,
@@ -2218,9 +2235,7 @@ class _NamespaceMixin:
                             if (
                                 filter_assets
                                 and not include_assets
-                                and self._is_non_article_target(
-                                    path, _entry_mimetype(entry)
-                                )
+                                and self._is_hidden_asset(path, _entry_mimetype(entry))
                             ):
                                 assets_skipped += 1
                             else:

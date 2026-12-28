@@ -31,6 +31,7 @@ from urllib.parse import unquote
 from libzim.reader import Archive  # type: ignore[import-untyped]
 
 import openzim_mcp.zim_operations as _zim_ops_mod
+from openzim_mcp.app_pages import full_page, served_as
 from openzim_mcp.content_processor import paged_slice_length
 from openzim_mcp.error_messages import url_shaped_path_hint
 from openzim_mcp.exceptions import (
@@ -92,6 +93,8 @@ def _strip_markdown_links_shared(text: str) -> str:
 
 # Common MIME-type prefix used to gate text-extraction logic.
 _TEXT_MIME_PREFIX = "text/"
+# How far into a PDF a search result looks for a passage to show.
+_SNIPPET_PAGES = 20
 
 # Heading tokens (lowercase substring match) that mark the summary section
 # for each non-default summary_style. A style with no token table, or whose
@@ -574,6 +577,7 @@ class _ContentMixin:
         snippet_length: Optional[int] = None,
         max_paragraphs: Optional[int] = None,
         validated_path: Optional[str] = None,
+        archive: Optional[Archive] = None,
     ) -> str:
         """Get content snippet for search result, optionally query-aware.
 
@@ -632,14 +636,18 @@ class _ContentMixin:
 
             item = entry.get_item()
             mime = item.mimetype or ""
-            if not mime.startswith(_TEXT_MIME_PREFIX):
+            if not served_as(mime).startswith(_TEXT_MIME_PREFIX):
                 return f"(Unsupported content type: {mime})"
             path = getattr(entry, "path", "") or ""
+            raw = bytes(item.content)
             map_text = (
-                render_map_entry(path, mime, bytes(item.content))
+                render_map_entry(path, mime, raw)
                 if may_be_map_entry(path, mime)
                 else None
             )
+            if map_text is None and archive is not None:
+                raw = full_page(archive, path, mime, raw, pages=_SNIPPET_PAGES)
+                mime = served_as(mime)
             if map_text is not None:
                 content = map_text
             elif mime.startswith("text/html"):
@@ -657,7 +665,7 @@ class _ContentMixin:
                 )
 
                 soup = BeautifulSoup(
-                    bytes(item.content).decode("utf-8", errors="replace"),
+                    raw.decode("utf-8", errors="replace"),
                     HTML_PARSER,
                 )
                 content = self.content_processor._render_soup_to_text(
@@ -665,7 +673,7 @@ class _ContentMixin:
                 )
             else:
                 content = self.content_processor.process_mime_content(
-                    bytes(item.content), mime, compact=True
+                    raw, mime, compact=True
                 )
             if render_cache_key:
                 try:
@@ -1363,8 +1371,8 @@ class _ContentMixin:
                 map_text
                 if map_text is not None
                 else self.content_processor.process_mime_content(
-                    raw,
-                    content_type,
+                    full_page(archive, actual_path, content_type, raw),
+                    served_as(content_type),
                     compact=compact,
                     scope_main_content=True,
                 )
@@ -2284,7 +2292,7 @@ class _ContentMixin:
                     "is_truncated": len(map_summary) < len(map_text),
                 }
 
-            if mime_type.startswith("text/html"):
+            if served_as(mime_type).startswith("text/html"):
                 # HTML path — build (or reuse) the bundle and slice it.
                 # H13: the bundle is rendered with ``compact=True`` semantics
                 # (see openzim_mcp/bundle.py:_render_soup_to_text call),

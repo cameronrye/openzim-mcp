@@ -19,7 +19,17 @@ import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic as _monotonic
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+    cast,
+)
 
 from libzim.reader import Archive  # type: ignore[import-untyped]
 
@@ -43,6 +53,7 @@ if TYPE_CHECKING:
     from openzim_mcp.cache import OpenZimMcpCache
     from openzim_mcp.config import OpenZimMcpConfig
     from openzim_mcp.content_processor import ContentProcessor
+    from openzim_mcp.passages import PassageIndexes
     from openzim_mcp.preset_data import ArchivePreset
     from openzim_mcp.security import PathValidator
     from openzim_mcp.tool_schemas import (
@@ -923,6 +934,15 @@ def _refinement_nudge() -> str:
     )
 
 
+class _Added(NamedTuple):
+    """What ``_add_passages`` did to a page of results."""
+
+    rows: int = 0
+    hint: str = ""
+    # Unset while the archive is still being read, so the page is not kept.
+    complete: bool = True
+
+
 class _SearchMixin:
     """Search, suggestion, and title-resolution methods for ZimOperations.
 
@@ -937,6 +957,7 @@ class _SearchMixin:
         path_validator: "PathValidator"
         cache: "OpenZimMcpCache"
         content_processor: "ContentProcessor"
+        _passage_indexes: "PassageIndexes"
 
         def _validate_zim_path(self, zim_file_path: str) -> Path:
             """Resolve via ``_ArchiveAccessMixin`` on the concrete coordinator."""
@@ -955,6 +976,7 @@ class _SearchMixin:
             snippet_length: Optional[int] = None,
             max_paragraphs: Optional[int] = None,
             validated_path: Optional[str] = None,
+            archive: Optional[Archive] = None,
         ) -> str:
             """Resolve via ``_ContentMixin`` on the concrete coordinator."""
 
@@ -1026,7 +1048,7 @@ class _SearchMixin:
         offset: int = 0,
         *,
         cursor_archive_identity: Optional[str] = None,
-        start_map_index: bool = True,
+        start_index: bool = True,
     ) -> "SearchResponse":
         """Structured variant of ``search_zim_file``.
 
@@ -1040,8 +1062,8 @@ class _SearchMixin:
         identity or the call is rejected — same anti-cross-archive guard
         as ``walk_namespace`` / ``extract_article_links``.
 
-        ``start_map_index`` unset keeps a search of every archive from indexing
-        each map among them.
+        ``start_index`` unset keeps a search of every archive from indexing the
+        maps and reading the subtitles among them.
 
         Raises:
             OpenZimMcpArchivePathError: If the ZIM file is missing or not an archive
@@ -1103,7 +1125,7 @@ class _SearchMixin:
         from openzim_mcp.bundle import archive_stat_token
 
         cache_key = (
-            f"search_v2d:{validated_path}:"
+            f"search_v2e:{validated_path}:"
             f"{archive_stat_token(validated_path)}:{query}:{limit}:{offset}"
         )
         cached_result = self.cache.get(cache_key)
@@ -1124,7 +1146,7 @@ class _SearchMixin:
                     validated_path,
                     query,
                     most=offset + limit + 1,
-                    start_index=start_map_index,
+                    start_index=start_index,
                     only_near=bool(archive.has_fulltext_index),
                 )
                 if on_map is not None:
@@ -1167,7 +1189,7 @@ class _SearchMixin:
                         validated_path,
                         query,
                         most=offset + limit + 1,
-                        start_index=start_map_index,
+                        start_index=start_index,
                     )
                     if on_map is not None and on_map.found:
                         return self._map_search_response(
@@ -1178,6 +1200,10 @@ class _SearchMixin:
                             limit=limit,
                             offset=offset,
                         )
+                added = self._add_passages(
+                    archive, validated_path, query, payload, start=start_index
+                )
+            total_results += added.rows
             logger.debug(f"Search completed: query='{query}', results found")
             reason: Optional[str] = "0_hits" if total_results == 0 else None
 
@@ -1190,7 +1216,7 @@ class _SearchMixin:
             # cheap proxy: if no result token-matches the query, all
             # hits are weak. The same alt_spelling / alt_archive
             # suggestion pool that powers ``0_hits`` is surfaced.
-            if reason is None and total_results > 0:
+            if reason is None and total_results > 0 and not added.rows:
                 if _all_results_weakly_match(payload.get("results", []), query):
                     reason = "low_relevance"
 
@@ -1303,7 +1329,9 @@ class _SearchMixin:
             # transiently — TTL-caching "no results" would mask the
             # index becoming ready (also, the suggestions block depends
             # on freshly-enumerated alt_archive candidates).
-            if total_results > 0:
+            if added.hint:
+                with_meta["_meta"]["hint"] = added.hint
+            if total_results > 0 and added.complete:
                 self.cache.set(cache_key, with_meta)
             return cast("SearchResponse", with_meta)
 
@@ -1511,6 +1539,58 @@ class _SearchMixin:
         if hint:
             payload["_meta"]["hint"] = hint
         return cast("SearchResponse", payload)
+
+    def _add_passages(
+        self,
+        archive: Archive,
+        validated_path: Path,
+        query: str,
+        payload: Dict[str, Any],
+        *,
+        start: bool,
+    ) -> "_Added":
+        """Fill up a page of results with talks and PDFs that hold the words.
+
+        The archive's own results stay first. A page they fill is not touched,
+        and neither is any page after the first, so paging works as before.
+        """
+        rows, page_info = payload["results"], payload["page_info"]
+        room = page_info["limit"] - len(rows)
+        if page_info["offset"] or not payload["done"] or room <= 0:
+            return _Added()
+        try:
+            index = self._passage_indexes.get(archive, validated_path, start=start)
+            if index is None:
+                return _Added()
+            complete = index.finished.is_set()
+            known = {row["path"] for row in rows}
+            found, count = index.find(search_words(query), known, room)
+        except Exception as e:
+            logger.warning(f"could not search the passages of {validated_path}: {e}")
+            return _Added()
+        rows += [
+            {
+                "path": passage.path,
+                "title": passage.title,
+                "snippet": ": ".join(filter(None, (passage.place, passage.text))),
+            }
+            for passage in found
+        ]
+        payload["total"] += len(found)
+        page_info["returned_count"] = len(rows)
+        hints = []
+        if count > len(found):
+            page_info["total_is_lower_bound"] = True
+            hints.append(
+                f"{count - len(found)} more talks or documents hold these words. "
+                "Add a word, or ask for more results."
+            )
+        if not complete:
+            hints.append(
+                "The talks and documents in this archive are still being read "
+                f"({index.progress:.0%} done). Search again shortly for more."
+            )
+        return _Added(len(found), " ".join(hints), complete)
 
     def _alt_spellings_from_title_index(
         self, validated_path: Path, query: str, *, limit: int
@@ -1871,6 +1951,7 @@ class _SearchMixin:
                 snippet_length=snippet_length,
                 max_paragraphs=max_paragraphs,
                 validated_path=str(validated_path) if validated_path else None,
+                archive=archive,
             )
             # v3.3.1 field report (fid 70): warc2zim truncates a scraped
             # <title> at a curly apostrophe, so MedlinePlus stores
@@ -1965,6 +2046,7 @@ class _SearchMixin:
         results = payload["results"]
         done = payload["done"]
         next_cursor = payload.get("next_cursor")
+        hint = (payload.get("_meta") or {}).get("hint")
         # Post-b2 D4: render the filtered-search wording when the caller
         # tagged this as a filtered echo. The qualifier word lands
         # between the count and the ``for "<query>"`` echo so the
@@ -2010,6 +2092,7 @@ class _SearchMixin:
                 f"- `suggestions for {echo_query[:30]}` — autocomplete to "
                 f"catch typos or partial names\n"
                 f"- A shorter or differently-cased query"
+                + (f"\n\n_Note: {hint}_" if hint else "")
             )
 
         # Phase B: ``offset_exceeds_total`` is no longer surfaced as a flag —
@@ -2070,6 +2153,9 @@ class _SearchMixin:
                 result_text += "Match type: canonical title match\n\n"
             else:
                 result_text += f"Snippet: {snippet}\n\n"
+
+        if hint:
+            result_text += f"_Note: {hint}_\n\n"
 
         # O2 (beta): warn when the match count is implausibly high. The
         # canonical example: ``search for the and a is in to`` returns a
@@ -2886,7 +2972,9 @@ class _SearchMixin:
         # C`` / ``search Tokyo in namespace C`` / ``search Paris in
         # namespace C`` query. Sharing the projection keeps both callers
         # (renderer + structured consumers) on the same shape.
-        results = self._build_filtered_results(page, content_type, offset, query=query)
+        results = self._build_filtered_results(
+            page, content_type, offset, query=query, archive=archive
+        )
         return results, scan
 
     def _perform_filtered_search(
@@ -2941,7 +3029,9 @@ class _SearchMixin:
                 f"{filter_text}, but offset {offset} exceeds total results."
             ), scan.filtered_count
 
-        results = self._build_filtered_results(page, content_type, offset, query=query)
+        results = self._build_filtered_results(
+            page, content_type, offset, query=query, archive=archive
+        )
         result_text = _format_filtered_response(
             query,
             filter_text,
@@ -3235,6 +3325,8 @@ class _SearchMixin:
         content_type: Optional[str],
         offset: int,
         query: Optional[str] = None,
+        *,
+        archive: Optional[Archive] = None,
     ) -> List[Dict[str, Any]]:
         """Project materialised entries onto SearchHit-shaped result dicts.
 
@@ -3255,7 +3347,9 @@ class _SearchMixin:
         for i, (entry_id, entry, entry_namespace, content_mime) in enumerate(page):
             try:
                 title = entry.title or "Untitled"
-                snippet = self._get_entry_snippet(entry, query=snippet_query)
+                snippet = self._get_entry_snippet(
+                    entry, query=snippet_query, archive=archive
+                )
                 if not content_type:
                     # No content_type filter means the scan never fetched
                     # the mimetype (tuple carries ""), so backfill it here.
@@ -5059,7 +5153,7 @@ class _SearchMixin:
                 break
             try:
                 payload = self.search_zim_file_data(
-                    path, query, limit_per_file, 0, start_map_index=False
+                    path, query, limit_per_file, 0, start_index=False
                 )
                 _total = payload.get("total", 0) or 0
                 per_file.append(
@@ -5226,6 +5320,7 @@ class _SearchMixin:
                     # still anchoring and bolding on the synthesize route.
                     query=_snippet_query(query),
                     validated_path=validated_path,
+                    archive=archive,
                 )
             except Exception as exc:
                 logger.warning(
@@ -5291,6 +5386,7 @@ class _SearchMixin:
                 entry,
                 query=title,
                 validated_path=validated_path,
+                archive=archive,
             )
         except Exception as e:
             logger.debug(f"title_match_hit snippet failed for {title!r}: {e}")

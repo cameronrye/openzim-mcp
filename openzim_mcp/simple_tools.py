@@ -25,6 +25,7 @@ from mcp_types import ImageContent
 import openzim_mcp.zim_operations as _zim_ops_mod
 
 from . import compact_renderers, recovery_advice
+from .app_pages import served_as
 from .article_body import _ArticleBodyMixin
 from .chain_detection import _ChainMixin
 from .compact_format import _CompactFormatMixin
@@ -314,6 +315,33 @@ class SimpleToolsHandler(
         # stripping U+0307 shortens the needle, and reusing ``len(token)``
         # reintroduces an off-by-one in the other direction.
         return original_query[idx : idx + len(needle)]
+
+    def _restore_typed_addresses(
+        self, query: str, zim_file_path: str, params: Any
+    ) -> None:
+        """Give an address back the capitals it was typed with.
+
+        The parser reads a question in lower case and can tell only some
+        addresses from prose by their shape (``A/Berlin``). This asks the
+        archive, so ``index/loops-p6RR`` and ``Icelandic Primer.5424``, which
+        a page printed a moment ago, open too. Changes ``params`` in place.
+        """
+        path = params.get("entry_path") if isinstance(params, dict) else None
+        if not isinstance(path, str):
+            return
+        typed = self._recase_from_original(path, query)
+        if typed == path:
+            return
+        validator = self.zim_operations.path_validator
+        try:
+            validated = validator.validate_path(zim_file_path)
+            validated = validator.validate_zim_file(validated)
+            with _zim_ops_mod.zim_archive(validated) as archive:
+                if archive.has_entry_by_path(typed):
+                    params["entry_path"] = typed
+        except Exception as e:
+            # The handler opens the archive too, and reports what is wrong.
+            logger.debug("could not look up a typed address: %s", e)
 
     def _probe_archive_path(self, zim_file_path: Optional[str]) -> Optional[str]:
         """Post-b1 P1-D1: resolve the archive the query-rewrite title
@@ -964,6 +992,8 @@ class SimpleToolsHandler(
             if multi_entity_warning is not None:
                 self._track("multi_entity_chain_rejected")
                 return multi_entity_warning
+
+            self._restore_typed_addresses(query, zim_file_path, params)
 
             # Issue #524: a map archive answers "hospitals near X" and
             # "where is X" from its tiles. A map answer pages by ``offset`` and
@@ -2705,7 +2735,7 @@ class SimpleToolsHandler(
             content_type = ""
             if isinstance(structure, dict):
                 content_type = str(structure.get("content_type") or "")
-            if content_type and not content_type.startswith("text/html"):
+            if content_type and not served_as(content_type).startswith("text/html"):
                 binary_hint = recovery_advice.fetch_binary(
                     self.zim_operations.config.tool_mode
                 )
@@ -3503,8 +3533,9 @@ class SimpleToolsHandler(
                 backend_suggestions.append(
                     {"type": "cross_intent_tell_me_about", "value": truncated}
                 )
+                hint = f"\n\n_Note: {meta['hint']}_" if meta.get("hint") else ""
                 return _HandlerResult(
-                    body=f'No results for "{display_query}".',
+                    body=f'No results for "{display_query}".{hint}',
                     reason=meta.get("reason", "0_hits"),
                     suggestions=backend_suggestions,
                 )

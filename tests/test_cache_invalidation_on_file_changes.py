@@ -146,10 +146,10 @@ _CONTENT_CACHE_CASES = [
     (
         # An explicit limit is passed so the key is not affected by the
         # ``limit is None -> default_search_limit`` resolution these methods do.
-        "search_v2d",
+        "search_v2e",
         lambda zo, p: zo.search_zim_file_data(p, "test", 5, 0),
-        lambda vp: f"search_v2d:{vp}:test:5:0",
-        lambda vp, tok: f"search_v2d:{vp}:{tok}:test:5:0",
+        lambda vp: f"search_v2e:{vp}:test:5:0",
+        lambda vp, tok: f"search_v2e:{vp}:{tok}:test:5:0",
     ),
     (
         "search_filtered:v1c",

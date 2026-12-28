@@ -43,6 +43,7 @@ from libzim.suggestion import (  # type: ignore[import-untyped]
     SuggestionSearcher,
 )
 
+from openzim_mcp.app_pages import full_page, served_as
 from openzim_mcp.archive_types import detect_archive_type
 from openzim_mcp.cache import OpenZimMcpCache, content_settings_fingerprint
 from openzim_mcp.config import OpenZimMcpConfig
@@ -59,6 +60,7 @@ from openzim_mcp.map_routes import FoundRoutes
 from openzim_mcp.mapindex.registry import MapIndexes
 from openzim_mcp.meta import attach_meta
 from openzim_mcp.onboarding import acquisition_hint_markdown
+from openzim_mcp.passages import PassageIndexes
 from openzim_mcp.preset_data import ArchivePreset, resolve_preset_from_entries
 from openzim_mcp.recovery_advice import locate_entry
 from openzim_mcp.security import PathValidator
@@ -748,6 +750,7 @@ class ZimOperations(
         self.content_processor = content_processor
         self._map_indexes = MapIndexes()
         self._found_routes = FoundRoutes()
+        self._passage_indexes = PassageIndexes()
         # A persisted snapshot was rendered under SOME content settings; the
         # cache only sees its own config, so it learns these from here and
         # drops a snapshot rendered under others before anything reads it.
@@ -1714,8 +1717,8 @@ class ZimOperations(
                     map_text
                     if map_text is not None
                     else self.content_processor.process_mime_content(
-                        raw,
-                        mime_type,
+                        full_page(archive, path, mime_type, raw),
+                        served_as(mime_type),
                         compact=compact,
                         scope_main_content=True,
                     )
