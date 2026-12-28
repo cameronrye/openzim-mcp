@@ -652,6 +652,8 @@ def test_the_whole_page(name: str, caplog: pytest.LogCaptureFixture) -> None:
         ),
         ("t", _TALK, {}),
     ],
+    # Not the page itself, which is longer than Windows allows a name to be.
+    ids=lambda value: value if isinstance(value, str) and len(value) < 20 else "",
 )
 def test_a_page_that_cannot_be_filled_in_stays_as_it_was(
     path: str, written: str, records: Dict[str, Any], caplog: pytest.LogCaptureFixture
