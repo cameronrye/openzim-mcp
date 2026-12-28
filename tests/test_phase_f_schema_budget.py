@@ -98,8 +98,8 @@ TOTAL_CAP = 25 * 1024
 # descriptions dropped a wire-schema oneOf that does not exist and the v1 tool
 # names; those bytes went back to the reserve.
 ALLOCATION = {
-    "zim_query": 5_550,  # 6,514B
-    "zim_search": 3_620,  # 3,879B
+    "zim_query": 5_550,  # 6,628B
+    "zim_search": 3_620,  # 3,889B
     "zim_get": 3_650,  # 3,656B
     "zim_get_section": 1_840,  # 1,785B
     "zim_browse": 2_080,  # 2,228B
@@ -300,7 +300,7 @@ def test_gate_decision_scope_limitations_documented():
 # Both were comments before they were tests, and both had gone stale.
 # --------------------------------------------------------------------------
 
-# ``"zim_query": 5_550,  # 6,514B`` -> ("zim_query", "6,277")
+# ``"zim_query": 5_550,  # 6,628B`` -> ("zim_query", "6,277")
 _ALLOCATION_COMMENT_RE = re.compile(
     r'^\s*"(zim_[a-z_]+)":\s*[\d_]+,\s*#\s*([\d,]+)B\s*$', re.MULTILINE
 )

@@ -8,9 +8,9 @@ MODES (pass one as `mode`):
 
 - "fulltext" (default) — Xapian BM25 search with optional
     `namespace` / `content_type` filters. Use for queries with
-    multiple keywords ("history of Rome", "Tesla electricity") or
-    when the caller wants snippets, not just titles. Cross-archive
-    via `cross_file=True`.
+    multiple keywords ("history of Rome") or when the caller wants
+    snippets, not just titles. Cross-archive via `cross_file=True`.
+    On a map: shops, streets, "cafes near <place>".
 - "title" — Exact / typo-tolerant title lookup. Returns titles
     matching the query (case ladder + suggestion expansion +
     Levenshtein-1). Use when the caller knows the article name and
@@ -20,7 +20,7 @@ MODES (pass one as `mode`):
     (promotion is per-archive).
 - "suggest" — Prefix autocomplete via libzim SuggestionSearcher.
     Returns title candidates only — no snippets, no body. Use for
-    typeahead-style completion ("prefix `Det`"). Does NOT support
+    typeahead ("prefix `Det`"). Does NOT support
     `cross_file=True` (per-archive).
 
 ALIASES: callers may say "search", "find", "lookup", or "autocomplete".

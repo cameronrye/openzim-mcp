@@ -42,6 +42,9 @@ OPERATIONS (pass one as `query`):
   get image <path>               - an image you can view
   get articles <p1>, <p2>        - batch fetch
 
+MAP ARCHIVES also: "where is <place>", "hospitals near <place>",
+  "directions from <place> to <place>"
+
 Args:
     query: REQUIRED. Translated from user intent — never the
         user's raw message.

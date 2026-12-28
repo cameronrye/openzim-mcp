@@ -45,7 +45,7 @@ class TestSearchAll:
         )
 
         # First call returns a Phase B SearchResponse; second raises
-        def fake(path, q, lim, off):
+        def fake(path, q, lim, off, *, start_map_index):
             if "good" in path:
                 return {
                     "query": q,

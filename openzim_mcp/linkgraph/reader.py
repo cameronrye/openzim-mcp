@@ -12,7 +12,8 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.request import pathname2url
+
+from openzim_mcp.sidecar import open_read_only
 
 from .schema import SCHEMA_VERSION
 
@@ -73,27 +74,10 @@ class LinkGraphReader:
         cls, archive_path: str, *, live_archive_uuid: str
     ) -> Optional["LinkGraphReader"]:
         """Open the sidecar for ``archive_path`` if present and fingerprint-valid."""
-        path = sidecar_path_for(archive_path)
-        if not Path(path).is_file():
+        opened = open_read_only(sidecar_path_for(archive_path))
+        if opened is None:
             return None
-        # Percent-encode the path for the file: URI so archives whose path
-        # contains a space or other URI-significant character still open
-        # read-only (otherwise the URI is malformed and a valid sidecar would
-        # silently look absent).
-        uri = f"file:{pathname2url(str(Path(path).resolve()))}?mode=ro"
-        try:
-            conn = sqlite3.connect(uri, uri=True)
-        except sqlite3.Error:
-            # A sidecar this process may not read (mode 000, or built by an
-            # operator the server does not run as) is as unusable as an
-            # absent one, and must be reported the same way rather than
-            # escape as a raw ``OperationalError``.
-            return None
-        try:
-            meta = dict(conn.execute("SELECT key, value FROM meta"))
-        except sqlite3.DatabaseError:
-            conn.close()
-            return None
+        conn, meta = opened
         if meta.get("schema_version") != str(SCHEMA_VERSION):
             conn.close()
             return None
@@ -176,17 +160,9 @@ def read_sidecar_meta(archive_path: str) -> Optional[Dict[str, str]]:
     present but not a readable SQLite database carrying a meta table — both
     of which mean "no link graph you can use" from the caller's side.
     """
-    path = sidecar_path_for(archive_path)
-    if not Path(path).is_file():
+    opened = open_read_only(sidecar_path_for(archive_path))
+    if opened is None:
         return None
-    uri = f"file:{pathname2url(str(Path(path).resolve()))}?mode=ro"
-    try:
-        conn = sqlite3.connect(uri, uri=True)
-    except sqlite3.Error:
-        return None
-    try:
-        return {str(k): str(v) for k, v in conn.execute("SELECT key, value FROM meta")}
-    except sqlite3.DatabaseError:
-        return None
-    finally:
-        conn.close()
+    conn, meta = opened
+    conn.close()
+    return meta

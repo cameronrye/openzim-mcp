@@ -965,10 +965,24 @@ class SimpleToolsHandler(
                 self._track("multi_entity_chain_rejected")
                 return multi_entity_warning
 
-            handler = self._INTENT_HANDLERS.get(
-                intent, SimpleToolsHandler._handle_search
-            )
-            raw = handler(self, query, zim_file_path, params, options)
+            # Issue #524: a map archive answers "hospitals near X" and
+            # "where is X" from its tiles. A map answer pages by ``offset`` and
+            # mints no cursor, so a cursor belongs to some other call: the
+            # handler decides what it is worth.
+            map_answer: Optional[_HandlerResult] = None
+            if intent in ("search", "tell_me_about") and not options.get("cursor"):
+                map_answer = self._map_answer(query, zim_file_path, params, options)
+            raw: Union[str, _HandlerResult, ToolErrorPayload]
+            if map_answer is not None:
+                self._track("map_question")
+                # The note doubts how the query was read; the map settled it.
+                low_confidence_note = ""
+                raw = map_answer
+            else:
+                handler = self._INTENT_HANDLERS.get(
+                    intent, SimpleToolsHandler._handle_search
+                )
+                raw = handler(self, query, zim_file_path, params, options)
             # D51: a handler-edge rejection (cursor mismatch) is a
             # ToolErrorPayload. Hand it back as-is: the envelope's
             # ``operation`` is its telemetry class, so it must not pick
@@ -3306,6 +3320,41 @@ class SimpleToolsHandler(
     _ARTICLE_PAGE_NOTE_RE = re.compile(
         r"\n\n\.\.\. \[Content truncated, [^\n]*\] \.\.\.\Z"
     )
+
+    def _map_answer(
+        self,
+        query: str,
+        zim_file_path: str,
+        params: Dict[str, Any],
+        options: Dict[str, Any],
+    ) -> Optional[_HandlerResult]:
+        """What a map archive answers, or ``None`` when the query is not for it."""
+
+        def ask(max_chars: Optional[int] = None) -> Optional[str]:
+            answer = self.zim_operations.answer_map_question(
+                zim_file_path,
+                query,
+                topic=str(params.get("topic") or ""),
+                limit=options.get("limit"),
+                offset=options.get("offset") or 0,
+                max_chars=max_chars,
+            )
+            # The suite's mock operations answer every method with a mock.
+            return answer if isinstance(answer, str) else None
+
+        body = ask()
+        if body is None:
+            return None
+        current = [body]
+
+        def refit(over: int) -> Optional[str]:
+            smaller = ask(len(current[0]) - over)
+            if smaller is None or len(smaller) >= len(current[0]):
+                return None
+            current[0] = smaller
+            return smaller
+
+        return _HandlerResult(body, refit=refit)
 
     def _article_page_refit(
         self, page: str, fetch: Callable[[Optional[int]], str]
