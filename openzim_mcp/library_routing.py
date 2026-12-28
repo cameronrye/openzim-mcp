@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-from openzim_mcp.library import Fit, clear_winner, closest, introduction, term_asked
+from openzim_mcp.library import (
+    Fit,
+    clear_winner,
+    closest,
+    introduction,
+    no_page_called,
+    term_asked,
+)
 
 if TYPE_CHECKING:
     from openzim_mcp.zim_operations import ZimOperations
@@ -39,6 +46,12 @@ _ASKS_FOR_A_PAGE = {
 }
 
 
+# What stands around the list of archives in an answer, at most.
+_AROUND_THE_LIST = 450
+_MORE_ROOM = len("- and 10000 more")
+_MOST_ECHOED = 100
+
+
 @dataclass(frozen=True)
 class Choice:
     """The archive to ask, and what to say about it, or an answer instead."""
@@ -65,19 +78,36 @@ class _LibraryRoutingMixin:
         def _recase_from_original(token: str, original_query: str) -> str:
             """Resolve on the concrete handler."""
 
-    def _library_lines(self) -> str:
-        """What each archive is, one line for each, or nothing when unknowable."""
+        _CONTENT_FENCE_OVERHEAD: int
+
+        @classmethod
+        def _resolve_compact_budget(cls, raw: Any) -> int:
+            """Resolve on the concrete handler."""
+
+        @classmethod
+        def _wrap_retrieved_content(cls, text: str) -> str:
+            """Resolve on the concrete handler."""
+
+    def _library_lines(self, options: Dict[str, Any]) -> str:
+        """What each archive is, one line for each, or nothing when unknowable.
+
+        The archives say so themselves, so it is fenced as what they say.
+        """
         try:
             lines = self.zim_operations.describe_library()
         except Exception as e:
             logger.warning("could not describe the library: %s", e)
             return ""
         # The suite's mock operations answer every method with a mock.
-        return lines if isinstance(lines, str) else ""
+        if not isinstance(lines, str) or not lines:
+            return ""
+        budget = self._resolve_compact_budget(options.get("compact_budget"))
+        room = budget - self._CONTENT_FENCE_OVERHEAD - _AROUND_THE_LIST
+        return self._wrap_retrieved_content(_within(lines, room))
 
-    def _library_described(self) -> str:
+    def _library_described(self, options: Dict[str, Any]) -> str:
         """What there is, and how to ask it."""
-        lines = self._library_lines()
+        lines = self._library_lines(options)
         if not lines:
             return ""
         count = len(self._loaded_archive_paths())
@@ -115,21 +145,29 @@ class _LibraryRoutingMixin:
         begins = params.get("partial_query") if intent == "suggestions" else None
         if begins:
             fits = self.zim_operations.archives_with(str(begins), begins=True)
-            return _first(fits, len(archives)) if fits else None
+            return _first(fits, archives) if fits else None
         named = params.get(_ASKS_FOR_A_PAGE.get(intent, ""))
         if named:
             name = self._recase_from_original(str(named), query)
-            fits = self.zim_operations.archives_with(name) or [
-                found
-                for found in self.zim_operations.fitting_archives(name)
-                if found.whole
-            ]
-            return _first(fits, len(archives)) if fits else None
+            fits = self.zim_operations.archives_with(name)
+            if fits:
+                return _first(fits, archives)
+            close = self.zim_operations.fitting_archives(name.replace("_", " "))
+            fits = [found for found in close if found.whole]
+            if fits:
+                return _first(fits, archives)
+            return Choice(answer=_nowhere(name, close, archives))
         asked = params.get(_ASKS_FOR_WORDS.get(intent, ""))
         if not asked:
             return None
         words = self._recase_from_original(str(asked), query)
-        fits = self.zim_operations.fitting_archives(words, query)
+        spaced = words.replace("_", " ")
+        if spaced != words:
+            # An answer names a page by its path, and that is what comes back.
+            fits = self.zim_operations.archives_with(words)
+            if fits:
+                return _first(fits, archives)
+        fits = self.zim_operations.fitting_archives(spaced, query.replace("_", " "))
         if not fits:
             return Choice(
                 answer=(
@@ -141,13 +179,41 @@ class _LibraryRoutingMixin:
                 server_authored=True,
             )
         if not clear_winner(fits):
-            return Choice(answer=closest(fits, len(archives)))
-        return _first(fits, len(archives))
+            return Choice(answer=closest(fits, archives))
+        choice = _first(fits, archives)
+        if spaced != words and not choice.instead:
+            choice = replace(choice, instead=spaced)
+        return choice
 
 
-def _first(fits: List[Fit], count: int) -> Choice:
-    lead = introduction(fits[0].archive, fits, count)
+def _first(fits: List[Fit], archives: List[str]) -> Choice:
+    lead = introduction(fits[0].archive, fits, archives)
     return Choice(fits[0].archive, lead, fits[0].instead)
+
+
+def _nowhere(name: str, close: List[Fit], archives: List[str]) -> str:
+    """That there is no page of that name, and what comes near."""
+    if any(found.pages for found in close):
+        return closest(close, archives, name)
+    return (
+        f"{no_page_called(name, len(archives))} Check how it is written, or search "
+        f"for it: `search for {' '.join(name.split())[:_MOST_ECHOED]}`."
+    )
+
+
+def _within(lines: str, room: int) -> str:
+    """A list of archives that is no longer than ``room``, names first."""
+    if len(lines) <= room:
+        return lines
+    names = [line.partition("`: ")[0] + "`" for line in lines.splitlines()]
+    kept: List[str] = []
+    for name in names:
+        room -= len(name) + 1
+        if room < _MORE_ROOM and len(kept) + 1 < len(names):
+            kept.append(f"- and {len(names) - len(kept)} more")
+            break
+        kept.append(name)
+    return "\n".join(kept)
 
 
 def ask_instead(choice: Choice, intent: str, params: Any) -> None:

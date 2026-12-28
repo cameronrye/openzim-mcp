@@ -13,13 +13,16 @@ from openzim_mcp.library import (
     About,
     Fit,
     Page,
+    clear_winner,
     closest,
     fit,
     introduction,
+    meaning_asked,
     subject_words,
     term_asked,
 )
 from openzim_mcp.library_routing import Choice, ask_for_the_term, ask_instead
+from openzim_mcp.map_questions import NamedPlace
 from openzim_mcp.passages import Passage
 from openzim_mcp.simple_tools import SimpleToolsHandler, _server_advice
 from openzim_mcp.zim.maps import _Bounds
@@ -37,7 +40,8 @@ def _pages(*titles: str) -> List[Page]:
 
 
 def _score(query: str, *titles: str, about: About = PLAIN, matches: int = 1) -> float:
-    found = fit("a", query, about, _pages(*titles), matches)
+    meaning = meaning_asked(query)
+    found = fit("a", query, about, _pages(*titles), matches, meaning=meaning)
     assert found
     return found.score
 
@@ -142,18 +146,18 @@ class TestTheWords:
 class TestTheWording:
     def test_no_more_than_three_others(self) -> None:
         fits = [Fit(f"/z/{name}.zim", 2.0, whole=True) for name in "abcdef"]
-        text = introduction("/z/a.zim", fits, 6)
+        text = introduction("/z/a.zim", fits, [found.archive for found in fits])
         assert "`d.zim`" in text and "e.zim" not in text
 
     def test_a_very_long_address_is_left_out(self) -> None:
         page = Page("x" * 101, "Long")
         fits = [Fit("/z/a.zim", 2.0), Fit("/z/b.zim", 2.0, (page,))]
-        text = introduction("/z/a.zim", fits, 2)
+        text = introduction("/z/a.zim", fits, ["/z/a.zim", "/z/b.zim"])
         assert "`b.zim`:" in text and "xxx" not in text
 
     def test_what_has_no_page_is_not_among_the_closest(self) -> None:
         fits = [Fit("/z/a.zim", 0.2, (Page("P", "P"),)), Fit("/z/map.zim", 0.1)]
-        text = closest(fits, 2)
+        text = closest(fits, ["/z/a.zim", "/z/map.zim"])
         assert "a.zim" in text and "map.zim" not in text
 
 
@@ -166,9 +170,9 @@ class TestTheMap:
         ops = make_zim_ops(str(tmp_path))
         calls: List[bool] = []
 
-        def knows(*_: Any, wait: bool) -> bool:
+        def knows(*_: Any, wait: bool) -> Optional[List[str]]:
             calls.append(wait)
-            return wait
+            return [] if wait else None
 
         monkeypatch.setattr(ops, "map_knows", knows)
         return ops, calls
@@ -202,6 +206,55 @@ class TestTheMap:
             ("cafes near 10.0, 15.0", False),
         ):
             assert bool(ops.fitting_archives(query)) is there, query
+
+    @pytest.mark.parametrize(
+        ("query", "first"),
+        [
+            # A butcher called London is not the London that was meant.
+            ("how to get from London to North", "guide"),
+            ("cafes near London", "guide"),
+            ("hotels in the london", "guide"),
+            ("how far is London from West", "guide"),
+            # Nothing else has a page called that.
+            ("cafes near Paris", "maps_en_town"),
+            # Its own towns, a name of several words, and a kind of place.
+            ("cafes near West", "maps_en_town"),
+            ("cafes near Golden Lion", "maps_en_town"),
+            ("cafes near the airport", "maps_en_town"),
+        ],
+    )
+    @pytest.mark.parametrize("ready", [True, False])
+    def test_a_page_goes_before_a_label_that_only_sounds_like_it(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        query: str,
+        first: str,
+        ready: bool,
+    ) -> None:
+        _town(tmp_path)
+        titles = ("London", "West", "Golden Lion", "Airport", "North")
+        _write(tmp_path, "guide", {title: f"{title}. A cafe." for title in titles})
+        kinds = {"West": "town", "North": "town"}
+        labels = ["London", "Paris Street", "Golden Lion", "Airport Inn", *kinds]
+
+        def places(_: Any, __: Any, name: str, lookup: Any) -> List[NamedPlace]:
+            if not (ready or lookup.wait()):
+                return []
+            name = name.removeprefix("the ").casefold()
+            return [
+                NamedPlace(label, kinds.get(label, "butcher"), 46.0, 15.0)
+                for label in labels
+                if label.casefold().startswith(name)
+            ]
+
+        monkeypatch.setattr("openzim_mcp.zim.maps._find_places", places)
+        fits = make_zim_ops(str(tmp_path)).fitting_archives(query)
+        names = [Path(found.archive).stem for found in fits]
+        assert names[0] == first
+        assert clear_winner(fits) or first == "guide"
+        if ready or "near" in query:
+            assert "maps_en_town" in names
 
     def test_a_map_across_the_date_line(self) -> None:
         fiji = _Bounds(175.0, -21.0, 184.0, -12.0)
@@ -260,6 +313,16 @@ class TestTheSearch:
         assert [f.archive for f in ops.archives_with("w x")] == [other]
         assert ops.archives_with("Berl") == []
         assert len(ops.archives_with("Berl", begins=True)) == 3
+
+    def test_a_dictionary_comes_last_for_a_page(self, tmp_path: Path) -> None:
+        """It has its words in small letters, as people type them."""
+        many = {f"word_{n}": "Filler." for n in range(30)}
+        words = _write(tmp_path, "dictionary_en", {"diabetes": "Noun.", **many})
+        pages = _write(tmp_path, "medicine", {"Diabetes": "A disease."})
+        ops = make_zim_ops(str(tmp_path))
+        for name in ("diabetes", "Diabetes"):
+            assert [f.archive for f in ops.archives_with(name)] == [pages, words]
+        assert [f.archive for f in ops.archives_with("word_3")] == [words]
 
     def test_a_name_without_letters(self, tmp_path: Path) -> None:
         _write(tmp_path, "a", {"!!!": "A band."})
@@ -321,7 +384,7 @@ class TestTheHandler:
             _write(tmp_path, name, {"Berlin": "The capital of Germany."})
         handler, _ = self._handler(tmp_path)
         asked = self._ask(handler, "summary of capital Germany")
-        assert "No ZIM File Specified" in asked
+        assert "None of the 2 archives has a page called" in asked
 
     def test_only_what_an_archive_says_is_fenced(self, tmp_path: Path) -> None:
         for name in "ab":

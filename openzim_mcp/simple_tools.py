@@ -996,7 +996,7 @@ class SimpleToolsHandler(
                     # 2,000-char cap) was silently inert on the response a
                     # small model hits FIRST.
                     return self._finalize_compact_response(
-                        self._no_zim_file_response(intent),
+                        self._no_zim_file_response(intent, options),
                         intent="no_zim_file_specified",
                         confidence=1.0,
                         options=options,
@@ -5809,7 +5809,7 @@ class SimpleToolsHandler(
     def _list_archives(self, options: Dict[str, Any]) -> str:
         """What is loaded: what each archive is, or every detail of its file."""
         if options.get("compact", False):
-            described = self._library_described()
+            described = self._library_described(options)
             if described:
                 return described
         return self.zim_operations.list_zim_files()
@@ -5858,7 +5858,9 @@ class SimpleToolsHandler(
                     paths.append(p)
         return paths
 
-    def _no_zim_file_response(self, intent: Optional[str] = None) -> str:
+    def _no_zim_file_response(
+        self, intent: Optional[str] = None, options: Optional[Dict[str, Any]] = None
+    ) -> str:
         """The gate reached when no archive could be selected.
 
         Post-v2.0.5 D-M: callers hitting the ambiguous-archive gate (2+
@@ -5903,11 +5905,11 @@ class SimpleToolsHandler(
                 "contain no `.zim` files, so there is nothing to search.\n\n"
                 f"{acquisition_hint_markdown()}"
             )
-        lines = self._library_lines()
+        lines = self._library_lines(options or {})
         if lines:
             if intent == "main_page":
                 return (
-                    f"{self._library_described()}\n\nFor the front page of one, ask "
+                    f"{self._library_described(options or {})}\n\nFor the front page of one, ask "
                     "`show main page` with `zim_file_path` set to its name."
                 )
             return (
