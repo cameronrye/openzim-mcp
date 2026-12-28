@@ -94,9 +94,16 @@ _IMAGE_NAME = (
 # start of the request, or after someone who is to do it ("I want to find").
 # Anywhere else they belong to the subject. Taken for the command there, "binary
 # search tree" looked for "tree" and "Man's Search for Meaning" for "meaning".
+# People say a lot before the verb, though: "- ", "2) ", "hey Siri", "Claude, ".
+_BEFORE_A_REQUEST = (
+    "please kindly ok okay hey hi hello thanks now then and so just also go first "
+    "next can could would will who anyone someone somebody you u we i need want "
+    "like to help me us quick quickly let's lets"
+)
 _SEARCH_LEAD = (
-    r"(?:^\s*(?:(?:please|kindly|ok|okay|hey|now|then|and|so|just|also|go)\b[\s,]*)*"
-    r"(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?"
+    r"(?:^\W*(?:\d+[.)]\s*)?(?:(?:hey|hi|hello|ok|okay)\s+\w+[\s,]+)?"
+    r"(?:\w+\s*[,:]\s*)?"
+    rf"(?:(?:{'|'.join(_BEFORE_A_REQUEST.split())})\b[\s,]*)*"
     r"|\b(?:to|you|me|i|we|us|please|then|just|also|go|should|let'?s)\s+)"
 )
 # What makes "search" the first half of a name, even at the start.
@@ -105,9 +112,40 @@ _SEARCH_NAMES = (
     r"|optimi[sz]ation|part(?:y|ies)|syntax|trees?|warrants?)\b)"
 )
 _SEARCH_VERB = (
-    rf"(?:{_SEARCH_LEAD}(?:search|find|look|query)\b{_SEARCH_NAMES}"
-    r"|\b(?:do|run|perform|make|start)\s+an?\s+(?:\w+\s+){0,3}search(?=\s+for\b))"
+    rf"(?:{_SEARCH_LEAD}(?:search|find|query|look(?=\s+for\b))\b{_SEARCH_NAMES}"
+    r"|\b(?:do|run|perform|make|start)\s+an?\s+(?:\w+\s+){0,3}search"
+    r"(?:(?=\s+for\b)|\s+(?:on|about)(?=\s)))"
 )
+# And what may stand between it and what to look for: "search for: cats".
+_AFTER_SEARCH = r"(?:\s+for\b)?(?:\s*:\s*|\s+)"
+# "Look up" asks for the page itself, not for a list of results.
+_LOOK_UP = r"look\s+(?:up|into)\b(?=\s+\S)"
+
+# The many ways to ask about something: "do you have anything on cats". All of
+# it was looked for, and no page says "do you have anything on".
+_SOME = r"(?:(?:me|us|an?|the|some|any|all|more|your|good|other|bit|little)\s+)*"
+_KNOWLEDGE = r"(?:info(?:rmation)?|details|facts|anything|something|everything)"
+_ASKS_ABOUT = (
+    rf"^\W*(?:(?:{'|'.join(_BEFORE_A_REQUEST.split())})\b(?:['’]d\b)?[\s,]*)*"
+    r"(?:what\s+(?:do|can)\s+you\s+(?:know|have|say|tell\s+(?:me|us))\s+(?:about|on)"
+    r"|(?:(?:do|have)\s+(?:you|we)\s+(?:have|got|know)|(?:is|are)\s+there)\s+"
+    rf"{_SOME}(?:{_KNOWLEDGE}|articles?|pages?|entry|entries)\s+(?:about|on)"
+    # "Get the article about cats" is an intent of its own.
+    r"|(?!(?:get|show|read|fetch)\s+(?:(?:the|an?)\s+)?(?:article|page|entry)\b)"
+    r"(?:(?:find|get|give|show|fetch|see|read)\s+)?"
+    rf"{_SOME}(?:{_KNOWLEDGE}|article|page|entry)\s+(?:about|on)"
+    r"|(?:know|learn|hear|read|find\s+out|tell\s+(?:me|us)|teach\s+(?:me|us))\s+"
+    rf"{_SOME}(?:{_KNOWLEDGE}\s+)?about"
+    r"|read\s+up\s+(?:about|on)"
+    r"|(?:i['’]?m|(?:i\s+)?am|we\s+are|we['’]re)\s+(?:curious\s+about|interested\s+in)"
+    r"|understand)\s+(?=\S)"
+)
+# "Show me cats" too, when it asks for nothing else we know.
+_SHOW_ME = (
+    r"^\W*(?:(?:please|kindly|(?:can|could|would|will)\s+(?:you|u))\s+)*"
+    r"show\s+(?:me|us)\s+(?=\S)"
+)
+_ASKS_ABOUT_RE = re.compile(f"{_ASKS_ABOUT}|{_SHOW_ME}", re.IGNORECASE)
 
 # What may stand between a verb and what it is about: "list all the archives".
 _ALL_THE = r"(?:(?:me|all|of|the|my|your|any|available|loaded)\s+)*"
@@ -619,7 +657,7 @@ def _extract_search(query: str, params: Dict[str, Any]) -> None:
     # a NOUN mid-sentence, and an unanchored strip silently discarded the
     # terms before it (``SQL query optimization`` -> ``optimization``).
     quoted = safe_regex_search(
-        rf"{_SEARCH_VERB}\s+(?:for\s+)?" rf"{_QUOTE_OPEN}({_QUOTE_NOT}+){_QUOTE_OPEN}",
+        rf"{_SEARCH_VERB}{_AFTER_SEARCH}" rf"{_QUOTE_OPEN}({_QUOTE_NOT}+){_QUOTE_OPEN}",
         query,
         re.IGNORECASE,
     )
@@ -638,7 +676,7 @@ def _extract_search(query: str, params: Dict[str, Any]) -> None:
     # merely begins and ends with a quote char (``search for "Berlin" or
     # "Paris"`` -> ``berlin" or "paris``).
     search_match = safe_regex_search(
-        rf"{_SEARCH_VERB}\s+(?:for\s+)?(\S[\s\S]*)",
+        rf"{_SEARCH_VERB}{_AFTER_SEARCH}(\S[\s\S]*)",
         query,
         re.IGNORECASE,
     )
@@ -753,6 +791,15 @@ def _normalize_url_topic(topic: str) -> str:
     return segment or topic
 
 
+def asks_about(query: str) -> str:
+    """What "do you have anything on cats" is about, or nothing.
+
+    Nothing also when ``query`` is put in a way that has its own pattern.
+    """
+    lead = _ASKS_ABOUT_RE.match(query)
+    return query[lead.end() :] if lead else ""
+
+
 def _extract_tell_me_about(query: str, params: Dict[str, Any]) -> None:
     """Extract the topic from a ``tell_me_about``-shaped query.
 
@@ -809,23 +856,31 @@ def _extract_tell_me_about(query: str, params: Dict[str, Any]) -> None:
     # → disambiguation to articles titled "Tell Me About Tomorrow").
     # The caller (simple_tools) checks for empty topic and surfaces a
     # ``Topic Required`` error.
-    m = safe_regex_search(
-        r"^\s*("
-        r"tell\s+me\s+about\b|"
-        r"show\s+me\s+(?:everything|all|more)\s+(?:about|on)\b|"
-        r"everything\s+(?:about|on)\b|"
-        r"who\s+(?:is|was|are|were)\b|"
-        r"what\s+(?:is|are|was|were)\b|"
-        r"describe\b|"
-        r"explain\b|"
-        r"(?:(?:find|get|give|show|fetch|look\s+for)\s+"
-        r"(?:(?:me|us|all|the|some|any|more)\s+)*)?"
-        r"info(?:rmation)?\s+(?:about|on)\b"
-        r")\s*(.*?)\s*\??\s*$",
-        query,
-        re.IGNORECASE,
+    asked = asks_about(query)
+    m = (
+        None
+        if asked
+        else safe_regex_search(
+            r"^\s*("
+            r"tell\s+me\s+about\b|"
+            r"show\s+me\s+(?:everything|all|more)\s+(?:about|on)\b|"
+            r"everything\s+(?:about|on)\b|"
+            r"who\s+(?:is|was|are|were)\b|"
+            r"what\s+(?:is|are|was|were)\b|"
+            r"describe\b|"
+            r"explain\b|"
+            rf"{_LOOK_UP}|"
+            r"(?:(?:find|get|give|show|fetch|look\s+for)\s+"
+            r"(?:(?:me|us|all|the|some|any|more)\s+)*)?"
+            r"info(?:rmation)?\s+(?:about|on)\b"
+            r")\s*(.*?)\s*\??\s*$",
+            query,
+            re.IGNORECASE,
+        )
     )
-    if m:
+    if asked:
+        topic = asked.rstrip("?.,;:! ")
+    elif m:
         topic = m.group(2).strip().rstrip("?.,;:!")
     else:
         topic = query.strip().rstrip("?.,;:!")
@@ -1268,7 +1323,8 @@ class IntentParser:
         # is a modifier (``file format``, ``file size``) — ``what file
         # format do climate models use`` answered with the ZIM file list.
         (
-            r"\b(list|show|what|available|get)\s+(files|zim|archives?)\b",
+            r"\b(?:(?:list|show|available|get)\s+(?:files|zim|archives?)"
+            r"|what\s+(?:zim|archives?))\b",
             "list_files",
             0.95,
             10,
@@ -1278,7 +1334,8 @@ class IntentParser:
         (
             rf"\b(?:list|show|what|which|get)\s+{_ALL_THE}"
             r"(?:\.?zim\s+)?(?:files|zims|archives)\s*"
-            r"(?:$|[?.!]|(?:are|do|you|there|here|loaded|available|installed)\b)",
+            r"(?:$|[?.!]|(?:are\s+)?(?:there|here|loaded|available|installed)\b"
+            r"|(?:(?:do|can)\s+)?(?:you|we|i)\s+(?:have|search|ask|use|read|see)\b)",
             "list_files",
             0.95,
             10,
@@ -1528,6 +1585,16 @@ class IntentParser:
         ),
         # Search - general fallback
         (_SEARCH_VERB, "search", 0.7, 3),
+        (
+            r"^\s*(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?"
+            + _LOOK_UP,
+            "tell_me_about",
+            0.85,
+            7,
+        ),
+        (_ASKS_ABOUT, "tell_me_about", 0.85, 7),
+        # Below every other intent: "show me the links in cats".
+        (_SHOW_ME, "tell_me_about", 0.7, 2),
         # Topic ask — explicit interrogative or "tell me about" phrasing.
         # Routes to the ``tell_me_about`` handler which runs a search and,
         # when the top result is a strong title match, also fetches the
