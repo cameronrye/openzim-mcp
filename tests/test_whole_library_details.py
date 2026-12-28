@@ -290,9 +290,9 @@ class TestTheMap:
     def test_who_has_the_place_the_map_only_has_a_shop_for(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _town(tmp_path)
+        _town(tmp_path, indexed=True)
         many = {f"Page_{n}": "Filler." for n in range(30)}
-        _write(tmp_path, "encyclopedia", {"London": "A city.", **many})
+        _write(tmp_path, "encyclopedia", {"London": "Cafes near a river.", **many})
         _write(tmp_path, "wikivoyage_en_europe", {"London": "Take the train."})
         ops = make_zim_ops(str(tmp_path))
         monkeypatch.setattr(ops, "map_knows", lambda *_, **__: ["London"])
@@ -304,6 +304,7 @@ class TestTheMap:
         monkeypatch.setattr(ops, "map_knows", lambda *_, **__: ["West"])
         (found,) = ops.fitting_archives("cafes near West")
         assert Path(found.archive).stem == "maps_en_town" and found.whole
+        assert not found.instead
 
     def test_a_map_across_the_date_line(self) -> None:
         fiji = _Bounds(175.0, -21.0, 184.0, -12.0)
@@ -425,6 +426,8 @@ class TestTheListOfArchives:
 
     def test_all_of_it_when_there_is_room(self) -> None:
         assert _within(self.LINES, len(self.LINES)) == self.LINES
+        names = self.LINES.replace(": Talks on many things", "")
+        assert _within(self.LINES, len(names)) == names
 
 
 class TestTheHandler:
@@ -435,6 +438,14 @@ class TestTheHandler:
         query = "search for Berlin_Wall November"
         answer = str(handler.handle_zim_query(query, None, {"compact": True}))
         assert "From `a.zim`" in answer and 'for "Berlin Wall November"' in answer
+
+    def test_a_page_is_found_by_the_path_an_answer_gave(self, tmp_path: Path) -> None:
+        _write(tmp_path, "a", {"ch_7": "What they do."}, ch_7="Kidneys")
+        _write(tmp_path, "b", {"Other": "Nothing."})
+        handler = SimpleToolsHandler(make_zim_ops(str(tmp_path)))
+        query = "tell me about ch_7"
+        answer = str(handler.handle_zim_query(query, None, {"compact": True}))
+        assert "From `a.zim`" in answer
 
     def test_a_long_name_is_not_repeated_in_full(self, tmp_path: Path) -> None:
         _write(tmp_path, "a", {"One": "Nothing."})
