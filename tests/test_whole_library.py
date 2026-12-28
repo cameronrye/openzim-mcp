@@ -255,9 +255,13 @@ class TestWhichArchive:
         assert clear_winner([far, low]) and clear_winner([far])
         assert not clear_winner([far, near]) and not clear_winner([low])
         # "Who invented the telephone" is not for a forum on made-up languages.
-        assert not clear_winner([Fit("a", 0.6), low]) and not clear_winner(
-            [Fit("a", 0.6)]
-        )
+        assert not clear_winner([Fit("a", 0.6), low])
+        # "Subprocess run capture output" is for Python: no other has any of it.
+        assert clear_winner([Fit("a", 0.6), Fit("b", 0.05)])
+        assert clear_winner([Fit("a", 0.6)])
+        assert not clear_winner([Fit("a", 0.2), Fit("b", 0.01)])
+        # "Search wikipedia for tides" names the one to ask.
+        assert clear_winner([Fit("a", 0.4, instead="tides"), low])
         assert clear_winner([Fit("a", 0.95), near])
         assert clear_winner([Fit("a", 0.5, whole=True), near])
         assert not clear_winner([])
