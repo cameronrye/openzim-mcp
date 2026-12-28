@@ -75,8 +75,28 @@ base64.b64decode(image.data)         # was json.loads(...)["data"]
 image.mime_type                      # read from the bytes, not from the archive
 ```
 
+That is for `zim_get`. `zim_query` describes the picture in a sentence instead
+of JSON, so read only the image block there.
+
 PDFs, SVG, AVIF, audio, video and everything else keep `data` as before. An
 image over the size cap still returns its description only.
+
+If you use the server as a library, `ZimOperations.get_binary_entry` is gone:
+`get_binary_entry_data` returns the same fields as a dictionary.
+
+### A search finds more, and a question is searched by its subject
+
+**Who is affected:** scripts that compare results with those of an earlier
+version, or count on an error.
+
+- The words that only make a sentence a question ("how do I") no longer have to
+  be on a page. Questions get more results, and the best page more often first.
+  Plain search terms are unchanged.
+- An archive without a full-text index used to answer a search with an error. It
+  now returns the pages whose title matches, with `reason` set to
+  `no_xapian_index` in `_meta`.
+- Talks, PDFs, lessons and simulations are found by what is in them, and
+  `zim_browse` lists PDFs with the articles.
 
 ## v3.4 → v3.5
 

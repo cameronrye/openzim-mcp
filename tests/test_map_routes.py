@@ -14,8 +14,14 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import pytest
 
 from openzim_mcp import map_routes
-from openzim_mcp.map_questions import MapQuestion, parse_map_question
-from openzim_mcp.map_routes import FoundRoutes, Route, find_route
+from openzim_mcp.map_questions import MapQuestion, NamedPlace, parse_map_question
+from openzim_mcp.map_routes import (
+    FoundRoutes,
+    Route,
+    TooManyRoadsError,
+    find_route,
+    render_route,
+)
 from tests._map_archive_helpers import (
     EXTENT,
     LINE,
@@ -284,6 +290,31 @@ class TestWhoMayUseIt:
         town.road([(0, 0), (0, 600), (1_000, 600), (1_000, 0)], "Bridge Road")
         assert roads(town.find((0, 0), (1_000, 0))) == ["Bridge Road"]
 
+    def test_ferries_that_cross_at_sea_do_not_meet(self) -> None:
+        """Nobody changes ships there."""
+        town = Town().road([(-300, 0), (0, 0)], "North Quay")
+        town.road([(0, 0), (4_000, 4_000)], "East Ferry", "ferry")
+        town.road([(0, 4_000), (4_000, 0)], "West Ferry", "ferry")
+        town.road([(4_000, 0), (4_300, 0)], "South Quay")
+        assert town.route((-300, 0), (4_300, 0)) is None
+
+    def test_a_change_of_ship_is_a_step_of_its_own(self) -> None:
+        town = Town().road([(-300, 0), (0, 0)], "Quay")
+        town.road([(0, 0), (2_000, 0)], "First Ferry", "ferry")
+        town.road([(2_000, 0), (4_000, 0)], "Second Ferry", "ferry")
+        town.road([(4_000, 0), (4_300, 0)], "Harbour")
+        route = town.find((-300, 0), (4_300, 0))
+        assert roads(route) == ["Quay", "First Ferry", "Second Ferry", "Harbour"]
+
+    def test_lines_that_share_a_stretch_are_one_ship(self) -> None:
+        town = Town().road([(-300, 0), (0, 0)], "Quay")
+        town.road([(0, 0), (130, 0)], "Island Ferry", "ferry")
+        town.road([(130, 0), (160, 0)], "Harbour Cruise", "ferry")
+        town.road([(160, 0), (4_000, 0)], "Island Ferry", "ferry")
+        town.road([(4_000, 0), (4_300, 0)], "Harbour")
+        route = town.find((-300, 0), (4_300, 0))
+        assert roads(route) == ["Quay", "Island Ferry", "Harbour"]
+
 
 class TestStartAndEnd:
     def test_from_beside_the_road(self) -> None:
@@ -352,6 +383,48 @@ class TestStartAndEnd:
         town.road(shore, "Fjord Road", "primary", zooms=(11, 14))
         route = town.find((0, 0), (400, 0))
         assert route.metres == pytest.approx(28_400, rel=0.01)
+
+    def test_a_farm_far_up_a_small_road(self) -> None:
+        """From far out a tile leaves small roads away, also near the ends."""
+        town = Town().road([(0, 0), (40_000, 0)], "Main", "primary", zooms=(11, 14))
+        town.road([(20_000, 0), (20_000, 15_000)], "Valley Road")
+        route = town.find((0, 0), (20_000, 15_000))
+        assert roads(route) == ["Main", "Valley Road"]
+        assert route.metres == pytest.approx(35_000, rel=0.01)
+
+    def test_more_roads_than_there_is_time_for(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """That is not the same as no way, and is not worked out again."""
+        town = Town().road([(0, 0), (900, 0)], "Street")
+        monkeypatch.setattr(map_routes, "_MAX_SEGMENTS", 0)
+        with pytest.raises(TooManyRoadsError):
+            town.route((0, 0), (900, 0))
+        rows = {path: body for path, _t, _m, body in tile_rows(town.tiles)}
+        asked: List[str] = []
+
+        def read(path: str) -> Any:
+            asked.append(path)
+            return rows.get(path)
+
+        kept = FoundRoutes()
+        ends = at(0, 0), at(900, 0)
+        for _ in range(2):
+            with pytest.raises(TooManyRoadsError):
+                kept.find("map", *ends, "car", read)
+            before, asked = len(asked), asked
+        assert len(asked) == before
+        question = MapQuestion("route", "A", "B", "car")
+        a, b = (NamedPlace(name, "", *end) for name, end in zip("AB", ends))
+        answer = render_route(
+            question,
+            a,
+            b,
+            lambda one, other, mode: kept.find("map", one, other, mode, read),
+            limit=10,
+            offset=0,
+        )
+        assert "No way" not in answer and "too many roads" in answer
 
 
 class TestWhatIsRead:
@@ -553,7 +626,8 @@ class TestDamagedTiles:
         town = Town()
         for n in range(6):
             town.road([(0, n * 50), (500, n * 50)], f"Road {n}")
-        assert town.route((0, 0), (500, 250)) is None
+        with pytest.raises(TooManyRoadsError):
+            town.route((0, 0), (500, 250))
 
     def test_a_tangle_of_names_is_given_up_on(
         self, monkeypatch: pytest.MonkeyPatch
@@ -565,7 +639,8 @@ class TestDamagedTiles:
             add_line(town.tiles, "transportation_name", line, tags)
         assert roads(town.find((0, 0), (490, 0))) == ["Main"]
         monkeypatch.setattr(map_routes, "_MAX_CHECKS", 1_000)
-        assert town.route((0, 0), (490, 0)) is None
+        with pytest.raises(TooManyRoadsError):
+            town.route((0, 0), (490, 0))
 
     @pytest.mark.parametrize(
         ("roads", "checks"),
@@ -588,7 +663,8 @@ class TestDamagedTiles:
         start, end = roads[0][0], roads[0][-1]
         assert town.route(start, end) is not None
         monkeypatch.setattr(map_routes, "_MAX_CHECKS", checks)
-        assert town.route(start, end) is None
+        with pytest.raises(TooManyRoadsError):
+            town.route(start, end)
 
     def test_long_roads_are_not_filed_without_end(
         self, monkeypatch: pytest.MonkeyPatch
@@ -600,7 +676,8 @@ class TestDamagedTiles:
         monkeypatch.setattr(map_routes, "_crossings", lambda *_args: iter(()))
         assert town.route((0, 0), (1_500, 1_400)) is not None
         monkeypatch.setattr(map_routes, "_MAX_CHECKS", 1_000)
-        assert town.route((0, 0), (1_500, 1_400)) is None
+        with pytest.raises(TooManyRoadsError):
+            town.route((0, 0), (1_500, 1_400))
 
     def test_names_are_not_filed_without_end(
         self, monkeypatch: pytest.MonkeyPatch
@@ -612,7 +689,8 @@ class TestDamagedTiles:
             add_line(town.tiles, "transportation_name", line, tags)
         assert town.route((0, 0), (490, 0)) is not None
         monkeypatch.setattr(map_routes, "_MAX_CHECKS", 200)
-        assert town.route((0, 0), (490, 0)) is None
+        with pytest.raises(TooManyRoadsError):
+            town.route((0, 0), (490, 0))
 
 
 class TestReadingTheQuestion:

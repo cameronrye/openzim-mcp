@@ -1,0 +1,517 @@
+"""Questions about a map as people type them.
+
+Most of these gave a wrong place, or none, on real maps of Malta, Zambia,
+Hawaii and Ireland.
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+
+import pytest
+
+from openzim_mcp.map_questions import (
+    MapQuestion,
+    fold_name,
+    parse_coordinates,
+    parse_map_question,
+)
+from openzim_mcp.mapindex import registry
+from openzim_mcp.mapindex.reader import MapIndex
+from openzim_mcp.simple_tools import SimpleToolsHandler
+from openzim_mcp.zim_operations import ZimOperations
+
+from ._map_archive_helpers import (
+    add_line,
+    disambiguation_page,
+    pixel,
+    place_page,
+    tile_of,
+    tile_rows,
+    write_zim,
+)
+from .conftest_v2_fixtures import make_zim_ops
+
+HTML = "text/html"
+HARBOUR, VICTORIA, OTHER = (46.50, 15.00), (46.20, 15.30), (46.80, 15.30)
+
+
+def _rows() -> List[Tuple[str, str, str, Any]]:
+    """Two islands. A tile seen from far out labels their towns only."""
+    detailed: Dict[Any, Any] = {}
+    wide: Dict[Any, Any] = {}
+
+    def add(layer: str, lat: float, lon: float, *, far: bool = False, **tags: Any):
+        for tiles, zoom in ((detailed, 14), (wide, 10), (wide, 0)):
+            if zoom == 14 or far:
+                tile = tile_of(zoom, lat, lon)
+                spot = pixel(*tile, lat, lon)
+                rows = tiles.setdefault(tile, {}).setdefault(layer, [])
+                rows.append((1, [spot], tags))
+
+    def poi(lat: float, lon: float, name: str, kind: str) -> None:
+        add("poi", lat, lon, name=name, **{"class": kind})
+
+    def street(lat: float, lon: float, name: str) -> None:
+        ends = [(lat, lon - 0.002), (lat, lon + 0.002)]
+        tags = {"name": name, "class": "minor"}
+        add_line(detailed, "transportation_name", ends, tags)
+        add_line(detailed, "transportation", ends, {"class": "minor"})
+
+    add("place", *HARBOUR, far=True, name="Harbour", **{"class": "city"})
+    add("place", *VICTORIA, far=True, name="Victoria", **{"class": "town"})
+    add("place", *OTHER, far=True, name="Otherton", **{"class": "town"})
+    add("place", 46.22, 15.31, far=True, name="Goza", **{"class": "island"})
+    for n in range(4):
+        name = f"Village {n}"
+        add("place", 46.51 + n / 100, 15.02, name=name, **{"class": "village"})
+    add("mountain_peak", 46.53, 15.01, name="Steep Hill", **{"class": "peak"})
+    add(
+        "aerodrome_label",
+        46.45,
+        15.05,
+        far=True,
+        name="Harbour International",
+        **{"class": "international"},
+    )
+    poi(46.505, 15.001, "Law Courts of Harbour Malta", "town_hall")
+    poi(46.501, 15.001, "Victoria Goza Band Club", "bar")
+    poi(46.502, 15.003, "Lawrence of Rome", "place_of_worship")
+    poi(46.501, 15.004, "Airport 1", "bus")
+    add(
+        "poi",
+        46.5005,
+        15.0,
+        name="Vaccination Centre",
+        **{"class": "hospital", "subclass": "clinic"},
+    )
+    add(
+        "poi",
+        46.52,
+        15.0,
+        name="General Hospital",
+        **{"class": "hospital", "subclass": "hospital"},
+    )
+    poi(46.503, 15.002, "Elephant and Castle", "railway")
+    poi(46.503, 15.006, "Kings Cross", "railway")
+    poi(46.507, 15.006, "Kāneʻohe Pub", "bar")
+    poi(46.507, 15.008, "दिल्ली", "bar")
+    for lat, lon in (HARBOUR, VICTORIA, OTHER):
+        street(lat + 0.001, lon, "Church Street")
+        street(lat + 0.002, lon, "Station Road")
+    for n in range(260):
+        street(46.60 + n / 1000, 14.80, "Long Street")
+    street(VICTORIA[0] + 0.003, VICTORIA[1], "Long Street")
+    return [
+        ("index.html", "index.html", HTML, "<p>map</p>"),
+        (
+            "map-config.json",
+            "map-config.json",
+            "application/json",
+            '{"bounds": [14.5, 45.5, 15.5, 47.0]}',
+        ),
+        ("search/Harbour", "Harbour", HTML, place_page("Harbour", *HARBOUR)),
+        *tile_rows(wide),
+        *tile_rows(detailed),
+    ]
+
+
+@pytest.fixture(scope="module")
+def map_zim(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return write_zim(tmp_path_factory.mktemp("isles") / "maps_en_isles.zim", _rows())
+
+
+@pytest.fixture(scope="module")
+def ops(map_zim: Path) -> ZimOperations:
+    return make_zim_ops(str(map_zim.parent))
+
+
+@pytest.fixture(scope="module")
+def ask(ops: ZimOperations, map_zim: Path) -> Any:
+    def asked(query: str, **options: Any) -> str:
+        answer = ops.answer_map_question(str(map_zim), query, **options)
+        assert answer is not None
+        return answer
+
+    return asked
+
+
+class TestWhichPlaceIsMeant:
+    @pytest.mark.parametrize(
+        ("query", "place"),
+        [
+            ("where is Harbour, Malta", "- Harbour (city): 46.5"),
+            ("where is Victoria, Goza", "- Victoria (town): 46.2"),
+            ("where is Victoria in Goza", "- Victoria (town): 46.2"),
+        ],
+    )
+    def test_a_town_and_its_country(self, ask: Any, query: str, place: str) -> None:
+        answer = ask(query)
+        assert place in answer
+        assert "Courts" not in answer and "Club" not in answer
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "where is Church St, Victoria",
+            "where is Church St. in Victoria",
+            "where is Church St Victoria",
+            "where is Station Rd, Victoria",
+            "where is Station Rd Victoria",
+        ],
+    )
+    def test_a_street_cut_short(self, ask: Any, query: str) -> None:
+        assert "near Victoria: 46.20" in ask(query)
+
+    def test_a_street_there_are_hundreds_of(self, ask: Any) -> None:
+        """Those of the town are looked up, not the first two hundred."""
+        answer = ask("where is Long Street, Victoria")
+        assert "near Victoria: 46.203" in answer
+        assert answer.count("- Long Street") == 1
+
+    def test_more_than_are_listed(self, ask: Any) -> None:
+        answer = ask("where is Church Street")
+        assert answer.count("- Church Street") == 3 and "more" not in answer
+        answer = ask("where is Long Street")
+        assert answer.count("- Long Street") == 10
+        assert re.search(r"at least \d+ more with that name: add the town", answer)
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "how far is Rome from Harbour",
+            "directions from Harbour to Rome",
+            "what is near Rome",
+        ],
+    )
+    def test_not_what_is_only_named_after_it(self, ask: Any, query: str) -> None:
+        answer = ask(query)
+        assert 'No place called "Rome"' in answer
+        # Yet it may have been what was meant.
+        assert "Lawrence of Rome" in answer
+
+    def test_a_part_of_a_longer_name_will_do(self, ask: Any) -> None:
+        assert "Law Courts of Harbour Malta" in ask("what is near the law courts")
+
+    @pytest.mark.parametrize(
+        "query",
+        ["how far is the airport from Harbour", "directions to airport from Harbour"],
+    )
+    def test_the_airport_is_no_bus_stop(self, ask: Any, query: str) -> None:
+        answer = ask(query)
+        assert "Harbour International" in answer or "No way" in answer
+        assert "Airport 1" not in answer
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "how far is the nearest hospital from Harbour",
+            "how far is it from Harbour to a hospital",
+            "hospitals near Harbour",
+        ],
+    )
+    def test_a_hospital_is_more_than_a_clinic(self, ask: Any, query: str) -> None:
+        answer = ask(query)
+        assert "General Hospital" in answer and "Vaccination" not in answer
+
+    def test_the_nearest_is_one(self, ask: Any) -> None:
+        assert "Other places" not in ask("how far is the nearest station from Harbour")
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "cafes near me",
+            "what is near here",
+            "directions from here to Victoria",
+            "how far is Victoria from my location",
+        ],
+    )
+    def test_where_somebody_is_cannot_be_known(self, ask: Any, query: str) -> None:
+        answer = ask(query)
+        assert "where you are" in answer and "No place called" not in answer
+
+    def test_what_kind_of_place_it_measured(self, ask: Any) -> None:
+        answer = ask("how far is Elephant and Castle from Victoria")
+        assert "Elephant and Castle (railway)" in answer
+
+    def test_its_namesakes(self, ask: Any) -> None:
+        answer = ask("how far is Church Street from Harbour")
+        assert "Other places with that name" in answer
+
+    def test_coordinates_have_no_name(self, ask: Any) -> None:
+        answer = ask("where is 46.5, 15.0")
+        assert "- 46.50000, 15.00000" in answer and "- :" not in answer
+
+
+class TestTwoPlacesOfOneName:
+    def test_each_stays_where_it_is(self, tmp_path: Path) -> None:
+        """A village of a town's name, 20 km from it, is not in the town."""
+        town, village = (46.50, 15.00), (46.50, 15.27)
+        tile = tile_of(10, *town)
+        label = (1, [pixel(*tile, *town)], {"name": "Ashford", "class": "town"})
+        pages = [("Ashford, North", 46.51, 15.01), ("Ashford, South", *village)]
+        rows = [
+            ("index.html", "index.html", HTML, "<p>map</p>"),
+            (
+                "map-config.json",
+                "map-config.json",
+                "application/json",
+                '{"bounds": [14.5, 45.5, 15.5, 47.0]}',
+            ),
+            (
+                "search/Ashford (disambiguation)",
+                "Ashford (disambiguation)",
+                HTML,
+                disambiguation_page("Ashford", pages),
+            ),
+            *tile_rows({tile: {"place": [label]}}),
+        ]
+        path = write_zim(tmp_path / "maps_en_two.zim", rows)
+        ops = make_zim_ops(str(tmp_path))
+        answer = ops.answer_map_question(str(path), "where is Ashford")
+        assert answer and "15.0" in answer and "46.50000, 15.27000" in answer
+
+
+class TestWhatIsAround:
+    @pytest.mark.parametrize(
+        ("query", "names"),
+        [
+            ("villages near Harbour", ["Village 0", "Village 3"]),
+            ("villages near Harbour island", None),
+            ("peaks near Harbour", ["Steep Hill"]),
+            ("towns near Harbour", ["Victoria", "Otherton"]),
+        ],
+    )
+    def test_what_a_tile_from_far_out_leaves_out(
+        self, ask: Any, query: str, names: Any
+    ) -> None:
+        if names:
+            answer = ask(query)
+            assert all(f"- {name}" in answer for name in names)
+
+    def test_without_an_index_too(
+        self, monkeypatch: pytest.MonkeyPatch, map_zim: Path
+    ) -> None:
+        monkeypatch.setattr(registry, "AUTO_INDEX_MAX_BYTES", 10)
+        ops = make_zim_ops(str(map_zim.parent))
+        answer = ops.answer_map_question(str(map_zim), "villages near Harbour")
+        assert answer and "- Village 0" in answer
+
+    def test_a_kind_is_counted_once(self, tmp_path: Path) -> None:
+        """What is just past the edge of a tile is on the next one as well."""
+        tile = tile_of(14, *HARBOUR)
+        beside = (tile[0], tile[1] + 1, tile[2])
+        tags = {"name": "Uno", "class": "cafe"}
+        rows = [
+            ("index.html", "index.html", HTML, "<p>map</p>"),
+            (
+                "map-config.json",
+                "map-config.json",
+                "application/json",
+                '{"bounds": [14.5, 45.5, 15.5, 47.0]}',
+            ),
+            *tile_rows(
+                {
+                    tile: {"poi": [(1, [(4090, 2000)], tags)]},
+                    beside: {"poi": [(1, [(-6, 2000)], tags)]},
+                }
+            ),
+        ]
+        path = write_zim(tmp_path / "maps_en_edge.zim", rows)
+        ops = make_zim_ops(str(tmp_path))
+        answer = ops.answer_map_question(str(path), "what is near 46.5, 15.0")
+        assert answer and "cafe (1)" in answer
+
+
+class TestHowAQuestionIsPut:
+    @pytest.mark.parametrize(
+        ("query", "start", "end"),
+        [
+            (
+                "directions from Elephant and Castle to Kings Cross",
+                "Elephant and Castle",
+                "Kings Cross",
+            ),
+            (
+                "directions to Elephant and Castle from Kings Cross",
+                "Kings Cross",
+                "Elephant and Castle",
+            ),
+            (
+                "how far is it between Elephant and Castle and Kings Cross",
+                "Elephant and Castle",
+                "Kings Cross",
+            ),
+            (
+                "how far is Elephant and Castle from Kings Cross",
+                "Kings Cross",
+                "Elephant and Castle",
+            ),
+            (
+                "distance from Elephant and Castle to Kings Cross",
+                "Elephant and Castle",
+                "Kings Cross",
+            ),
+        ],
+    )
+    def test_a_name_with_and_in_it(
+        self, ops: ZimOperations, query: str, start: str, end: str
+    ) -> None:
+        question = parse_map_question(query)
+        assert question is not None
+        readings = [(q.what, q.place) for q in question.readings]
+        assert (start, end) in readings
+
+    def test_the_reading_that_is_on_the_map(self, ask: Any) -> None:
+        answer = ask("how far is it between Elephant and Castle and Kings Cross")
+        assert answer.startswith("Kings Cross (railway)")
+        assert "of Elephant and Castle (railway)" in answer
+
+    @pytest.mark.parametrize(
+        ("query", "mode"),
+        [
+            ("fastest route by bike from A to B", "bike"),
+            ("directions by bike from A to B", "bike"),
+            ("route on foot from A to B", "foot"),
+            ("directions for walking from A to B", "foot"),
+            ("directions from A to B by bus", ""),
+        ],
+    )
+    def test_how_to_travel_comes_first(self, query: str, mode: str) -> None:
+        question = parse_map_question(query)
+        if mode:
+            assert question == MapQuestion("route", "A", "B", mode)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "35.898, 14.512",
+            "35.898 14.512",
+            "35.898° N, 14.512° E",
+            "35.898°N 14.512°E",
+            "N 35.898, E 14.512",
+            "35°53'52.8\"N 14°30'43.2\"E",
+            "35° 53′ 52.8″ N, 14° 30′ 43.2″ E",
+            "(35.898, 14.512)",
+            "35.898N, 14.512E",
+        ],
+    )
+    def test_ways_to_write_a_position(self, text: str) -> None:
+        assert parse_coordinates(text) == pytest.approx((35.898, 14.512), abs=1e-6)
+
+    @pytest.mark.parametrize(
+        ("text", "point"),
+        [
+            ("33.86° S, 151.21° E", (-33.86, 151.21)),
+            ("40.71 N 74.0 W", (40.71, -74.0)),
+            ("\u221233.86, 151.21", (-33.86, 151.21)),
+            ("151.21° E, 33.86° S", (-33.86, 151.21)),
+        ],
+    )
+    def test_south_and_west(self, text: str, point: Tuple[float, float]) -> None:
+        assert parse_coordinates(text) == pytest.approx(point)
+
+    @pytest.mark.parametrize(
+        "text", ["10 20", "Route 66 12", "95, 200", "12 N", "5 E 6 E", "2020 2021"]
+    )
+    def test_two_numbers_are_not_always_one(self, text: str) -> None:
+        assert parse_coordinates(text) is None
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "directions from 46.5011, 14.999 to 46.5012, 15.001",
+            "directions from 46.5011, 14.999, to 46.5012, 15.001, by bike",
+            "directions from Church Street, Harbour to Station Road, Harbour",
+            "how far is it from Church Street, Harbour to Station Road, Victoria",
+        ],
+    )
+    def test_a_comma_is_part_of_a_place(
+        self, ops: ZimOperations, map_zim: Path, query: str
+    ) -> None:
+        answer = SimpleToolsHandler(ops).handle_zim_query(query, str(map_zim), {})
+        assert "Multi-Entity" not in str(answer)
+        assert "straight line" in str(answer) or "about 1 min" in str(answer)
+
+
+class TestNamesInOtherScripts:
+    @pytest.mark.parametrize(
+        ("name", "typed"),
+        [
+            ("Kāneʻohe", "Kaneohe"),
+            ("Kāneʻohe", "Kane'ohe"),
+            ("Kāne‘ohe", "kaneohe"),
+            ("Hawaiʼi", "Hawaii"),
+            ("L’Aquila", "L'Aquila"),
+            ("Zürich", "Zurich"),
+            ("Διονύσιος", "Διονυσιος"),
+            ("مُحَمَّد", "محمد"),
+        ],
+    )
+    def test_marks_that_are_left_out(self, name: str, typed: str) -> None:
+        assert fold_name(name) == fold_name(typed)
+
+    @pytest.mark.parametrize(
+        ("one", "other"),
+        [
+            ("バス", "ハス"),
+            ("バス", "パス"),
+            ("दिल्ली", "दल"),
+            ("เชียงใหม่", "เชยงใหม"),
+        ],
+    )
+    def test_marks_that_make_another_word(self, one: str, other: str) -> None:
+        assert fold_name(one) != fold_name(other)
+
+    @pytest.mark.parametrize("name", ["दिल्ली", "ঢাকা", "เชียงใหม่", "ကျောင်း"])
+    def test_a_word_stays_whole(self, name: str) -> None:
+        assert len(fold_name(name).split()) == 1
+
+    def test_found_by_name(self, ask: Any) -> None:
+        assert "- दिल्ली (bar)" in ask("where is दिल्ली")
+        assert "Kāneʻohe Pub" in ask("where is Kaneohe Pub")
+
+    @pytest.mark.parametrize(
+        ("name", "folded"),
+        [
+            ("St Paul's", "saint pauls"),
+            ("St. Julian's", "saint julians"),
+            ("Church St", "church street"),
+            ("St John St", "saint john street"),
+            ("Old Mill Rd.", "old mill road"),
+            ("St", "saint"),
+        ],
+    )
+    def test_saint_or_street(self, name: str, folded: str) -> None:
+        assert fold_name(name) == folded
+
+
+class TestWithoutAnIndex:
+    def test_one_that_cannot_be_made(
+        self, monkeypatch: pytest.MonkeyPatch, map_zim: Path
+    ) -> None:
+        """What the answer leaves out is said, and the next question tries again."""
+
+        def broken(archive: Any) -> MapIndex:
+            raise sqlite3.OperationalError("unable to open database file")
+
+        ops = make_zim_ops(str(map_zim.parent))
+        with monkeypatch.context() as patched:
+            patched.setattr(MapIndex, "in_memory", broken)
+            answer = ops.answer_map_question(str(map_zim), "banks near Harbour")
+        assert answer and "could not be indexed" in answer
+        monkeypatch.setattr(registry, "RETRY_AFTER_S", 0.0)
+        answer = ops.answer_map_question(str(map_zim), "banks near Harbour")
+        assert answer and "could not be indexed" not in answer
+
+
+class TestSearch:
+    def test_the_others_of_a_name(self, ops: ZimOperations, map_zim: Path) -> None:
+        """A page called so is not all there is."""
+        found = ops.search_zim_file_data(str(map_zim), "Harbour", 10, 0)
+        titles = [row["title"] for row in found["results"]]
+        assert titles[0] == "Harbour"
+        assert "Harbour International" in titles

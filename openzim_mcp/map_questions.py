@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import time
 import unicodedata
 from collections import Counter
 from typing import (
@@ -55,8 +56,20 @@ _EARTH_RADIUS_M = 6_371_008.8
 
 # --- Reading the question --------------------------------------------------
 
+# "35.898, 14.512". With only a space between them, numbers this exact are a
+# position, and "20 12" is not.
 _COORDINATES_RE = re.compile(
     r"\(?(-?\d{1,2}(?:\.\d{1,20})?)\s?[,;]\s?(-?\d{1,3}(?:\.\d{1,20})?)\)?"
+    r"|(-?\d{1,2}\.\d{3,20}) (-?\d{1,3}\.\d{3,20})"
+)
+# "35.898 N, 14.512 E" and "35°53'52.8\"N 14°30'43.2\"E", without the spaces.
+_ANGLE = (
+    r"([NSEW])?(\d{1,3}(?:\.\d{1,20})?)°?(?:(\d{1,2}(?:\.\d{1,20})?)')?"
+    r"(?:(\d{1,2}(?:\.\d{1,20})?)(?:\"|''))?([NSEW])?"
+)
+_COMPASS_RE = re.compile(rf"\(?{_ANGLE}[,;]?{_ANGLE}\)?")
+_SAME_MARKS = str.maketrans(
+    {0x2212: "-", 0x2032: "'", 0x2019: "'", 0x2033: '"', 0x201D: '"', 0xBA: chr(0xB0)}
 )
 _LEADS = (
     ("where", "can", "i", "find"),
@@ -95,7 +108,7 @@ _NEAR = (
 # What can come before "from" or "to" in a question about the way there, and how
 # the words that make it one say to travel.
 _ROUTE_WORDS = frozenset(
-    "a an best can distance do does far fastest find give how i is it long me most "
+    "a an best can distance do does far fastest find for give how i is it long me most "
     "one quickest shortest should show take the there time to we what what's would "
     "you".split()
 )
@@ -125,12 +138,27 @@ class MapQuestion(NamedTuple):
     start. ``what`` is the kind of place wanted there; for "far" and "route" it
     is the place to start from, ``place`` is the other end, and ``mode`` is how
     to travel a route: "car", "foot" or "bike".
+
+    ``unsure`` says that either name may go on past the "and" between them:
+    "between Elephant and Castle and Kings Cross".
     """
 
     ask: str
     what: str
     place: str
     mode: str = ""
+    unsure: bool = False
+
+    @property
+    def readings(self) -> List["MapQuestion"]:
+        """The question, and what else its words can mean."""
+        if not self.unsure:
+            return [self]
+        parts = f"{self.what} and {self.place}".split(" and ")
+        return [
+            self._replace(what=" and ".join(parts[:at]), place=" and ".join(parts[at:]))
+            for at in range(1, len(parts))
+        ]
 
 
 def parse_map_question(query: str) -> Optional[MapQuestion]:
@@ -181,9 +209,10 @@ def parse_map_question(query: str) -> Optional[MapQuestion]:
 
 def _route_question(words: List[str], low: List[str]) -> Optional[MapQuestion]:
     """ "directions from A to B", "how do I get to B from A", "walk from A to B"."""
+    words, low, said = _without_the_mode(words, low)
     tail = next((t for t in _ROUTE_TAILS if tuple(low[-len(t) :]) == t), ())
     end = len(low) - len(tail)
-    mode, asked = _ROUTE_TAILS.get(tail, ""), False
+    mode, asked = _ROUTE_TAILS.get(tail, said), False
     for at in range(end):
         word = low[at]
         # "How to get to B by bike" says "to" before what it asks for.
@@ -199,16 +228,37 @@ def _route_question(words: List[str], low: List[str]) -> Optional[MapQuestion]:
     return None
 
 
+def _without_the_mode(
+    words: List[str], low: List[str]
+) -> Tuple[List[str], List[str], str]:
+    """The words without "by bike", where that comes before the two places."""
+    until = min(
+        (low.index(w) for w in ("between", "from", "to") if w in low), default=0
+    )
+    for at in range(until - 1):
+        mode = _ROUTE_TAILS.get((low[at], low[at + 1]))
+        if mode:
+            return words[:at] + words[at + 2 :], low[:at] + low[at + 2 :], mode
+    return words, low, ""
+
+
+def _name(words: Sequence[str]) -> str:
+    return " ".join(words).strip(" ,")
+
+
 def _route_ends(first: str, words: List[str], mode: str) -> Optional[MapQuestion]:
     """The two places after "from", "to" or "between"."""
     low = [word.lower() for word in words]
     split = {"between": "and", "from": "to", "to": "from"}[first]
     if split in low[1:-1]:
         at = low.index(split, 1)
-        ends = " ".join(words[:at]), " ".join(words[at + 1 :])
-        return MapQuestion("route", *(ends[::-1] if first == "to" else ends), mode)
+        ends = _name(words[:at]), _name(words[at + 1 :])
+        unsure = split == "and" and split in low[at + 1 :]
+        if first == "to":
+            ends = ends[::-1]
+        return MapQuestion("route", *ends, mode, unsure)
     if first == "to" and words:
-        return MapQuestion("route", "", " ".join(words), mode)
+        return MapQuestion("route", "", _name(words), mode)
     return None
 
 
@@ -222,12 +272,15 @@ def _far_question(words: List[str], low: List[str]) -> Optional[MapQuestion]:
     from_first = low[start] in ("from", "between")
     if from_first:
         start += 1
-    for at in range(start + 1, len(low) - 1):
-        one, other = " ".join(words[start:at]), " ".join(words[at + 1 :])
-        if low[at] in ("to", "and"):
-            return MapQuestion("far", one, other)
-        if low[at] == "from" and not from_first:
-            return MapQuestion("far", other, one)
+    # "How far is Elephant and Castle from Bank": the "and" is in a name there.
+    for split in ("to", "and") if from_first else ("from", "to", "and"):
+        if split in low[start + 1 : -1]:
+            at = low.index(split, start + 1)
+            one, other = _name(words[start:at]), _name(words[at + 1 :])
+            if split == "from":
+                one, other = other, one
+            unsure = split == "and" and split in low[at + 1 :]
+            return MapQuestion("far", one, other, "", unsure)
     return None
 
 
@@ -246,11 +299,34 @@ def _question(
 
 def parse_coordinates(text: str) -> Optional[Point]:
     """``(latitude, longitude)`` written as two numbers, or ``None``."""
-    match = _COORDINATES_RE.fullmatch(text.strip())
+    text = text.translate(_SAME_MARKS).strip(" ,")
+    match = _COORDINATES_RE.fullmatch(text)
+    if match:
+        lat, lon = (float(number) for number in match.groups() if number)
+    else:
+        angles = _by_compass("".join(text.split()))
+        if angles is None:
+            return None
+        lat, lon = angles
+    return (lat, lon) if abs(lat) <= 85 and abs(lon) <= 180 else None
+
+
+def _by_compass(text: str) -> Optional[Point]:
+    """A position that says which way it counts, in either order."""
+    match = _COMPASS_RE.fullmatch(text.upper()) if len(text) <= 100 else None
     if not match:
         return None
-    lat, lon = float(match[1]), float(match[2])
-    return (lat, lon) if abs(lat) <= 85 and abs(lon) <= 180 else None
+    found: Dict[bool, float] = {}
+    for before, degrees, minutes, seconds, after in (
+        match.groups()[:5],
+        match.groups()[5:],
+    ):
+        letter = before or after
+        if not letter or (before and after):
+            return None
+        angle = float(degrees) + float(minutes or 0) / 60 + float(seconds or 0) / 3_600
+        found[letter in "NS"] = -angle if letter in "SW" else angle
+    return (found[True], found[False]) if len(found) == 2 else None
 
 
 # Letters that NFKD leaves whole although a keyboard without them drops the mark.
@@ -268,14 +344,39 @@ _PLAIN_LETTERS = str.maketrans(
     }
 )
 _ABBREVIATIONS = {"st": "saint", "mt": "mount"}
+# What closes the name of a street: "Church St", "Old Mill Rd".
+_AT_THE_END = {
+    "ave": "avenue",
+    "blvd": "boulevard",
+    "ln": "lane",
+    "rd": "road",
+    "sq": "square",
+    "st": "street",
+}
+# Part of a word: an apostrophe, or the letter that stands for one in Hawaiian.
+_WITHIN_WORDS = dict.fromkeys(map(ord, "'`\u00b4\u2018\u2019\u02bb\u02bc\u02be\u02bf"))
+
+
+def _is_an_accent(ch: str) -> bool:
+    """Whether a mark can be left out of a word without making another one.
+
+    In Hindi or Japanese it is a sound of its own, and has a class from 7 to 9
+    or above 100.
+    """
+    kind = unicodedata.combining(ch)
+    return kind == 1 or 10 <= kind <= 36 or kind >= 200
 
 
 def fold_name(name: str) -> str:
-    """``name`` as it compares: no case, accents, punctuation or "St" for Saint."""
+    """``name`` as it compares: no case, accents or punctuation, "St" in full."""
     text = unicodedata.normalize("NFKD", name.casefold()).translate(_PLAIN_LETTERS)
-    text = "".join(ch for ch in text if not unicodedata.combining(ch))
-    text = text.replace("'", "").replace(chr(0x2019), "")
-    words = "".join(ch if ch.isalnum() else " " for ch in text).split()
+    text = "".join(ch for ch in text if not _is_an_accent(ch))
+    words = "".join(
+        ch if ch.isalnum() or unicodedata.category(ch)[0] == "M" else " "
+        for ch in text.translate(_WITHIN_WORDS)
+    ).split()
+    if len(words) > 1:
+        words[-1] = _AT_THE_END.get(words[-1], words[-1])
     return " ".join(_ABBREVIATIONS.get(word, word) for word in words)
 
 
@@ -338,6 +439,8 @@ _KINDS: Dict[str, str] = {
     "gym": "fitness_centre sports_centre gym",
     "hardware store": "hardware doityourself",
     "hill": "@mountain_peak",
+    # Tiles count clinics among them, down to a place for vaccinations.
+    "hospital": "hospital !clinic !doctors !nursing_home",
     "hotel": "hotel",
     "jeweller": "jewelry",
     "jewellery shop": "jewelry",
@@ -402,7 +505,7 @@ _PLAIN_KINDS = frozenset(
     "cinema cliff clinic college community_centre courthouse department_store "
     "dog_park drinking_water fast_food ferry_terminal fire_station florist "
     "fuel furniture garden garden_centre golf_course government guest_house "
-    "hairdresser hamlet harbor hospital hostel ice_cream island kindergarten "
+    "hairdresser hamlet harbor hostel ice_cream island kindergarten "
     "kiosk laundry lawyer library mall marina marketplace memorial monument "
     "motel museum newsagent nightclub optician parcel_locker parking pier "
     "pitch playground police post_box post_office quarter recycling "
@@ -410,9 +513,10 @@ _PLAIN_KINDS = frozenset(
     "swimming_pool taxi telephone theatre toilets tram_stop travel_agency "
     "university veterinary viewpoint water waterfall zoo".split()
 )
-# Layers drawn from far enough out that a coarser tile lists them too, so a wide
-# area can be read in a few tiles.
-_FAR_LAYERS = frozenset({"aerodrome_label", "mountain_peak", "place"})
+# What a coarser tile lists in full too, so a wide area can be read in a few
+# tiles. Most villages and peaks are left out there.
+_FAR_LAYERS = frozenset({"aerodrome_label"})
+_FAR_TAGS = frozenset({"aerodrome", "city", "town"})
 TOWN_CLASSES = frozenset(
     "city hamlet island neighbourhood quarter suburb town village".split()
 )
@@ -443,7 +547,7 @@ class _Wanted(NamedTuple):
     name: str = ""
 
     def zoom(self) -> int:
-        far = self.layers <= _FAR_LAYERS and self.tags <= TOWN_CLASSES | {"aerodrome"}
+        far = self.layers <= _FAR_LAYERS and self.tags <= _FAR_TAGS
         return _FAR_ZOOM if far and (self.layers or self.tags) else _MAX_ZOOM
 
     def is_listed_as(self, kind: str) -> bool:
@@ -696,12 +800,16 @@ def _measure(
     """The wanted features of one tile. Counts the kinds of all of them."""
     for feature in features_of(content, _NAMED_LAYERS):
         label = _label(feature.tags)
-        if feature.layer == "poi" and label:
-            kinds[_kind(feature)] += 1
-        if not wanted.matches(feature, label):
+        is_wanted = wanted.matches(feature, label)
+        is_counted = bool(label) and feature.layer == "poi"
+        if not (is_wanted or is_counted):
             continue
         spot = _spot_on(tile, feature, here[0] - tile.x, here[1] - tile.y)
         if spot is None:
+            continue
+        if is_counted:
+            kinds[_kind(feature)] += 1
+        if not is_wanted:
             continue
         lat, lon = spot
         yield Nearby(
@@ -850,6 +958,9 @@ class NamedPlace(NamedTuple):
         return self.lat, self.lon
 
 
+_MOST_SECONDS_FOR_LABELS = 5.0
+
+
 def places_named(
     name: str,
     tiles: Sequence[Tuple[_Tile, bytes]],
@@ -859,7 +970,11 @@ def places_named(
 
     Not every town has a page of its own: on Kiwix's map of Lebanon, 14 cities
     have none. With ``classes``, only place labels of those classes count.
+
+    Real tiles take two seconds at most. Ones that never end are left at some
+    point, with what was found until then.
     """
+    until = time.monotonic() + _MOST_SECONDS_FOR_LABELS
     wanted = fold_name(name)
     layers = _NAMED_LAYERS - {"poi", _STREET_LAYER}
     if classes is not None:
@@ -874,6 +989,9 @@ def places_named(
 
     found: List[Tuple[int, float, NamedPlace]] = []
     for tile, content in tiles:
+        if time.monotonic() > until:
+            logger.warning("the labels of a map take too long to read")
+            break
         for feature in features_of(content, layers):
             tags = feature.tags
             if classes is not None and tags.get("class") not in classes:
@@ -1019,7 +1137,8 @@ def render_far(question: MapQuestion, start: NamedPlace, end: NamedPlace) -> str
 
     def described(place: NamedPlace) -> str:
         position = f"{place.lat:.5f}, {place.lon:.5f}"
-        return f"{place.label} ({position})" if place.label else position
+        kind = f" ({place.kind})" if place.kind else ""
+        return f"{place.label}{kind} ({position})" if place.label else position
 
     return (
         f"{described(end)} is {_distance(metres_between(start, end))} "

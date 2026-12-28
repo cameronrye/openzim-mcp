@@ -218,7 +218,9 @@ class TestPagesAndPlacesTogether:
         assert paths[0] == "search/Ashton"
         pages = [path for path in paths if path.startswith("search/")]
         assert paths[: len(pages)] == pages
-        assert len(paths) == len(pages) + 3
+        # The three shops called so, then the towns with it in their name.
+        titles = [row["title"] for row in whole["results"]]
+        assert titles[len(pages) :] == ["Ashton"] * 3 + ["Ashton Vale", "Ashton Green"]
         for limit in (1, 2, 4):
             seen: List[str] = []
             while True:

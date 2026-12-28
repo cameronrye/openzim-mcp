@@ -72,8 +72,9 @@ only — content is read from local archives.
 Choosing a tool:
 - zim_query — a natural-language question when you don't have an entry path. \
 Searches, picks the best entry, and renders it in one call.
-- zim_search — search *terms* rather than a question, or when you need \
-mode="title"/"suggest", namespace and content-type filters, or paging.
+- zim_search — a list of hits to choose from, for search terms or a question, \
+or when you need mode="title"/"suggest", namespace and content-type filters, \
+or paging.
 - zim_get — you already have an entry_path from a search hit or a link. \
 main_page=True fetches the archive's front page: that is zim_get, not \
 zim_metadata.

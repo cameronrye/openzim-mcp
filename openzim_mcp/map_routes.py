@@ -101,10 +101,16 @@ _OPEN_TO_ALL = frozenset({"yes", "designated", "permissive"})
 _WALKED = frozenset({"path", "track"}) | frozenset(_CAR_KMH) - {"motorway"}
 _FASTEST_KMH = {CAR: 105.0, FOOT: 20.0, BIKE: 20.0}
 
-# How far outside the straight line to look: first a little, then, when that
-# finds nothing, a lot. As (times the distance, plus metres).
-_DETOURS = ((1.25, 6_000.0), (2.5, 40_000.0))
+# Every road is read this close to the two ends, and the larger ones in between.
 _EXACT_WITHIN_M = 4_000.0
+# How far outside the straight line to look: first a little, then, when that
+# finds nothing, a lot, and last for a small road that goes on for longer. As
+# (times the distance, plus metres, metres from the ends with every road).
+_DETOURS = (
+    (1.25, 6_000.0, _EXACT_WITHIN_M),
+    (2.5, 40_000.0, _EXACT_WITHIN_M),
+    (1.25, 6_000.0, 20_000.0),
+)
 _COARSE_ZOOM, _COARSER_ZOOM = 11, 9
 _COARSER_FROM_M = 150_000.0
 # About the roads of a small country.
@@ -127,6 +133,7 @@ _NAME_UNITS = 8.0
 # are off by several times as much.
 _JUNCTION_M, _NAMED_JUNCTION_M = 40.0, 15.0
 _COARSE_TIMES = 4
+_SAME_SHIP_M = 500.0
 _LOOK_UP_M = 500.0
 _MAX_KEPT = 32
 _TURN_LOOK_M = 30.0
@@ -191,25 +198,31 @@ _START: _Spot = (-(2**40), 0)
 _GOAL: _Spot = (-(2**40), 1)
 
 
-class _TooManyRoads(Exception):
+class TooManyRoadsError(Exception):
     """The tiles hold more roads than there is time to search."""
 
 
 def find_route(start: Point, end: Point, mode: str, read: ReadTile) -> Optional[Route]:
-    """The quickest way between two positions, or ``None`` when there is none."""
+    """The quickest way between two positions, or ``None`` when there is none.
+
+    Raises ``TooManyRoadsError`` when it could not look at all of them.
+    """
     a, b = _spot(start), _spot(end)
     # The short way round the date line.
     if b[0] - a[0] > _MAP_UNITS / 2:
         b = (b[0] - _MAP_UNITS, b[1])
     elif a[0] - b[0] > _MAP_UNITS / 2:
         b = (b[0] + _MAP_UNITS, b[1])
-    for times, plus in _DETOURS:
+    for times, plus, exact_m in _DETOURS:
+        if exact_m > _EXACT_WITHIN_M and mode != CAR:
+            break
+        longest_m = metres(start, end) * times + plus
         try:
-            tiles = _tiles_between(a, b, mode, metres(start, end) * times + plus)
+            tiles = _tiles_between(a, b, mode, longest_m, exact_m)
             route = _Roads(tiles, mode, read).route(a, b)
-        except _TooManyRoads:
+        except TooManyRoadsError:
             logger.info("too many roads between %s and %s", start, end)
-            return None
+            raise
         if route is not None:
             return route
     return None
@@ -223,7 +236,8 @@ class FoundRoutes:
 
     def __init__(self) -> None:
         """Start with none."""
-        self._kept: "OrderedDict[Tuple[Any, ...], Optional[Route]]" = OrderedDict()
+        self._kept: "OrderedDict[Tuple[Any, ...], Optional[Route] | TooManyRoadsError]"
+        self._kept = OrderedDict()
         self._lock = threading.Lock()
 
     def find(
@@ -231,16 +245,23 @@ class FoundRoutes:
     ) -> Optional[Route]:
         """``find_route`` on the map that ``source`` names, or what it said before."""
         key = (source, start, end, mode)
+        found: Optional[Route] | TooManyRoadsError
         with self._lock:
-            if key in self._kept:
-                self._kept.move_to_end(key)
-                return self._kept[key]
-        route = find_route(start, end, mode, read)
+            known = key in self._kept
+            found = self._kept.get(key)
+        if not known:
+            try:
+                found = find_route(start, end, mode, read)
+            except TooManyRoadsError as e:
+                found = e.with_traceback(None)
         with self._lock:
-            self._kept[key] = route
+            self._kept[key] = found
+            self._kept.move_to_end(key)
             while len(self._kept) > _MAX_KEPT:
                 self._kept.popitem(last=False)
-        return route
+        if isinstance(found, TooManyRoadsError):
+            raise TooManyRoadsError
+        return found
 
 
 # --- Which tiles to read ---------------------------------------------------
@@ -257,11 +278,13 @@ def _unit_metres(y: float) -> float:
     return around / math.cosh(math.pi * (1 - 2 * y / _MAP_UNITS))
 
 
-def _tiles_between(a: _Spot, b: _Spot, mode: str, longest_m: float) -> Iterator[_Tile]:
+def _tiles_between(
+    a: _Spot, b: _Spot, mode: str, longest_m: float, exact_m: float
+) -> Iterator[_Tile]:
     """Tiles a way of at most ``longest_m`` could cross, coarse in the middle."""
     unit = _unit_metres((a[1] + b[1]) / 2)
     longest = longest_m / unit
-    exact = _EXACT_WITHIN_M / unit
+    exact = exact_m / unit
     apart = math.dist(a, b)
     zoom = _MAX_ZOOM
     if mode == CAR:
@@ -345,7 +368,7 @@ class _Roads:
             room = _MAX_SEGMENTS + 1 - len(segments)
             segments += islice(self._segments(tile), room)
             if len(segments) > _MAX_SEGMENTS:
-                raise _TooManyRoads
+                raise TooManyRoadsError
         self._connect(segments)
 
     def _segments(self, tile: _Tile) -> Iterator[_Segment]:
@@ -700,7 +723,7 @@ class _Checks:
     def spend(self, count: int) -> None:
         self._left -= count
         if self._left < 0:
-            raise _TooManyRoads
+            raise TooManyRoadsError
 
 
 def _junctions(
@@ -823,6 +846,9 @@ def _crossings(
             if top > south or bottom < north:
                 continue
             other = segments[second]
+            if _FERRY in (one.kind, other.kind):
+                # Ships pass each other there, and go under the bridge.
+                continue
             if one.level != other.level or not {one.a, one.b}.isdisjoint(
                 (other.a, other.b)
             ):
@@ -939,7 +965,11 @@ class _Run:
     def goes_on_as(self, other: "_Run") -> bool:
         """Whether the next stretch is the same road under another label."""
         if self.ferry or other.ferry:
-            return self.ferry and other.ferry
+            mine, others = set(self.names), set(other.names)
+            same = not (mine and others) or not mine.isdisjoint(others)
+            # Two lines share the first stretch out of a port under either name.
+            short = min(self.metres, other.metres) < _SAME_SHIP_M
+            return self.ferry and other.ferry and (same or short)
         if not other.names and not other.numbers:
             # Coarse tiles leave many names out.
             return self.kind == other.kind and (
@@ -1123,7 +1153,14 @@ def render_route(
         if mode != CAR and apart <= LIMITS_KM[CAR] * 1_000:
             text += f" Ask for `directions from {here} to {there} by car` instead."
         return text
-    route = find(start.point, end.point, mode)
+    try:
+        route = find(start.point, end.point, mode)
+    except TooManyRoadsError:
+        return (
+            f"There are too many roads around {here} and {there} to work out the way "
+            f"{how}. They are {_distance(apart)} apart in a straight line. Ask for a "
+            "part of the way, to a place in between."
+        )
     if drawing is not None and route is not None:
         drawing.line = route.line
     if route is None:

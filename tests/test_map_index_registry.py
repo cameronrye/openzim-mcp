@@ -129,6 +129,7 @@ def test_a_slow_build_does_not_hold_the_question_up(
     assert indexes.get(Archive(archive), archive) == (None, "building")
     go.set()
     monkeypatch.setattr(registry, "MAX_WAIT_S", 10)
+    monkeypatch.setattr(registry, "SAME_QUESTION_S", 0.0)
     assert indexes.get(Archive(archive), archive).status == "ready"
 
 
@@ -153,6 +154,30 @@ def test_a_replaced_archive_gets_a_new_index(
     assert found.named("valletta") == []
 
 
+def test_one_question_waits_once(
+    archive: Path, indexes: MapIndexes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without an answer it goes on as a search, which asks for the index again."""
+    done = threading.Event()
+    waits: List[float] = []
+
+    def slow(_archive: Any) -> None:
+        done.wait(10)
+
+    def waiting(builds: Any, patience: float) -> None:
+        waits.append(patience)
+
+    monkeypatch.setattr(MapIndex, "in_memory", staticmethod(slow))
+    monkeypatch.setattr(registry, "wait", waiting)
+    for _ in range(3):
+        assert indexes.get(Archive(archive), archive) == (None, "building")
+    assert waits == [registry.MAX_WAIT_S, 0, 0]
+    monkeypatch.setattr(registry, "SAME_QUESTION_S", 0.0)
+    indexes.get(Archive(archive), archive)
+    assert waits[-1] == registry.MAX_WAIT_S
+    done.set()
+
+
 def test_a_build_that_fails_is_not_tried_on_every_question(
     archive: Path, indexes: MapIndexes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -164,8 +189,14 @@ def test_a_build_that_fails_is_not_tried_on_every_question(
 
     monkeypatch.setattr(MapIndex, "in_memory", staticmethod(fail))
     for _ in range(3):
-        assert indexes.get(Archive(archive), archive) == (None, "none")
+        assert indexes.get(Archive(archive), archive) == (None, "failed")
     assert len(tries) == 1
+    # A search of every archive does not wait for one, and has nothing to say.
+    assert indexes.get(Archive(archive), archive, start=False) == (None, "none")
+    # Later there may be room for it.
+    monkeypatch.setattr(registry, "RETRY_AFTER_S", 0.0)
+    assert indexes.get(Archive(archive), archive) == (None, "failed")
+    assert len(tries) == 2
 
 
 def test_only_the_last_few_maps_are_kept(
@@ -207,6 +238,7 @@ def test_an_index_still_being_made_is_not_dropped(
         assert indexes.get(Archive(path), path).status == "building"
     go_on.set()
     monkeypatch.setattr(registry, "MAX_WAIT_S", 30)
+    monkeypatch.setattr(registry, "SAME_QUESTION_S", 0.0)
     assert indexes.get(Archive(second), second).status == "ready"
     assert indexes.get(Archive(first), first).status == "ready"
     assert len(started) == 2

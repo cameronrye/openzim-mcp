@@ -116,11 +116,19 @@ class MapIndex:
         with self._lock:
             self._conn.close()
 
-    def named(self, name: str, *, limit: int = _MAX_FOUND) -> List[IndexedFeature]:
-        """What is called ``name``, towns first.
+    def named(
+        self,
+        name: str,
+        *,
+        limit: int = _MAX_FOUND,
+        near: Optional[Tuple[float, float]] = None,
+        parts_too: bool = False,
+    ) -> List[IndexedFeature]:
+        """What is called ``name``, towns first, or the nearest to a point.
 
-        A whole name counts before part of one. The last word may be unfinished
-        when nothing has it as it stands.
+        Part of a name counts when nothing has the whole of it, or after what
+        has with ``parts_too``. The last word may be unfinished when nothing has
+        it as it stands.
         """
         folded = fold_name(name[:1_000])
         words = list(dict.fromkeys(folded.split()))
@@ -130,21 +138,31 @@ class MapIndex:
             or max(map(len, words)) > (_MAX_WORD_CHARS)
         ):
             return []
-        for ids, values in (
-            ("SELECT id FROM names WHERE name = ?", [folded]),
-            _with_words(words, unfinished=False),
-            _with_words(words, unfinished=True),
+        order, at = "f.layer != 'place', f.rank IS NULL, f.rank", []
+        if near is not None:
+            # Close enough to tell which come first, and no map crosses a pole.
+            narrow = math.cos(math.radians(near[0])) ** 2
+            order = "(f.lat - ?) * (f.lat - ?) + (f.lon - ?) * (f.lon - ?) * ?"
+            at = [near[0], near[0], near[1], near[1], narrow]
+        kept: Dict[int, IndexedFeature] = {}
+        for level, (ids, values) in enumerate(
+            (
+                ("SELECT id FROM names WHERE name = ?", [folded]),
+                _with_words(words, unfinished=False),
+                _with_words(words, unfinished=True),
+            )
         ):
+            if kept and not (parts_too and level == 1):
+                break
             found = self._features(
                 f"SELECT f.id, {_COLUMNS} FROM features f "  # nosec B608
                 f"WHERE f.id IN ({ids}) "
-                "ORDER BY f.layer != 'place', f.rank IS NULL, f.rank, "
-                "length(f.label), f.id LIMIT ?",
-                [*values, limit],
+                f"ORDER BY {order}, length(f.label), f.id LIMIT ?",
+                [*values, *at, limit],
             )
-            if found:
-                return [feature for _id, feature in found]
-        return []
+            for id_, feature in found:
+                kept.setdefault(id_, feature)
+        return list(kept.values())[:limit]
 
     def nearest(
         self, lat: float, lon: float, wanted: _Wanted, *, limit: int

@@ -54,7 +54,7 @@ POIS: List[Tuple[float, float, Dict[str, Any]]] = [
     (
         35.89833,
         14.5225,
-        {"name": "East Clinic", "class": "hospital", "subclass": "clinic"},
+        {"name": "East Infirmary", "class": "hospital", "subclass": "hospital"},
     ),
     (
         35.89933,
@@ -353,13 +353,13 @@ class TestNearby:
     def test_lists_a_kind_of_place_nearest_first(self, map_zim: Path) -> None:
         rows = _rows(_ask(map_zim, "hospitals near Valletta"))
         assert [re.split(r" \(|,", row)[0] for row in rows] == [
-            "- East Clinic",
+            "- East Infirmary",
             "- North Hospital",
         ]
 
     def test_gives_distance_direction_and_position(self, map_zim: Path) -> None:
         rows = _rows(_ask(map_zim, "hospitals near Valletta"))
-        assert "(clinic), 900 m E: 35.8983" in rows[0]
+        assert "(hospital), 900 m E: 35.8983" in rows[0]
         assert "(hospital), 1.0 km N: 35.9073" in rows[1]
 
     def test_says_what_point_and_how_far_it_looked(self, map_zim: Path) -> None:
@@ -516,7 +516,7 @@ class TestNearby:
     def test_limit_and_offset_page_through(self, map_zim: Path) -> None:
         first = _ask(map_zim, "hospitals near Valletta", limit=1)
         second = _ask(map_zim, "hospitals near Valletta", limit=1, offset=1)
-        assert "East Clinic" in _rows(first)[0]
+        assert "East Infirmary" in _rows(first)[0]
         assert "offset=1" in first
         assert "North Hospital" in _rows(second)[0]
 

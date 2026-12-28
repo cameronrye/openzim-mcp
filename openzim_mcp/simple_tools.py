@@ -56,6 +56,7 @@ from .library import (
 )
 from .library_routing import Choice, _LibraryRoutingMixin, ask_for_the_term, ask_instead
 from .linkgraph.reader import LinkGraphUnavailable
+from .map_questions import parse_map_question
 from .meta import build_meta, format_footer, remeasure
 from .onboarding import acquisition_hint_markdown
 from .pagination import archive_identity
@@ -1128,18 +1129,24 @@ class SimpleToolsHandler(
             multi_entity_warning = self._multi_entity_chain_guidance(
                 intent, params, zim_file_path
             )
-            if multi_entity_warning is not None:
-                self._track("multi_entity_chain_rejected")
-                return multi_entity_warning
-
-            self._restore_typed_addresses(query, zim_file_path, params)
-
             # Issue #524: a map archive answers "hospitals near X" and
             # "where is X" from its tiles. A map answer pages by ``offset`` and
             # mints no cursor, so a cursor belongs to some other call: the
             # handler decides what it is worth.
+            for_a_map = intent in ("search", "tell_me_about") and not options.get(
+                "cursor"
+            )
             map_answer: Optional[_HandlerResult] = None
-            if intent in ("search", "tell_me_about") and not options.get("cursor"):
+            if multi_entity_warning is not None:
+                # "From 35.9, 14.5 to 35.8, 14.4" has the commas of a chain.
+                if for_a_map and parse_map_question(query):
+                    map_answer = self._map_answer(query, zim_file_path, params, options)
+                if map_answer is None:
+                    self._track("multi_entity_chain_rejected")
+                    return multi_entity_warning
+
+            self._restore_typed_addresses(query, zim_file_path, params)
+            if for_a_map and map_answer is None:
                 map_answer = self._map_answer(query, zim_file_path, params, options)
             raw: Union[str, _HandlerResult, ToolErrorPayload]
             if map_answer is not None:
