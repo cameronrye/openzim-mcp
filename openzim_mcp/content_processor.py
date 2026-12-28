@@ -17,6 +17,7 @@ from .constants import (
     UNWANTED_HTML_SELECTORS,
 )
 from .recovery_advice import fetch_binary
+from .site_furniture import strip_site_furniture
 from .title_promotion import _DISCRIMINATOR_STOP_WORDS
 
 logger = logging.getLogger(__name__)
@@ -1243,10 +1244,11 @@ def select_main_content(soup: BeautifulSoup) -> BeautifulSoup:
         if len(nodes) == 1 and nodes[0].get_text(strip=True):
             scoped = BeautifulSoup(str(nodes[0]), HTML_PARSER)
             # Only landmark-scoped content gets the furniture and in-page
-            # nav strips; the whole-document fallback below stays
-            # byte-identical.
+            # nav strips. The whole document below only loses what is marked
+            # as a part of the site.
             _strip_furniture_sections(scoped)
             _strip_in_page_nav(scoped)
+            strip_site_furniture(scoped, whole_page=False)
             if scoped.get_text(strip=True):
                 return scoped
             # Restore-if-empty, as _drop_boilerplate_paragraphs does: both
@@ -1254,6 +1256,7 @@ def select_main_content(soup: BeautifulSoup) -> BeautifulSoup:
             # heading or all fragment links by shape would otherwise be served
             # as nothing at all. Better a page of menu than a blank entry.
             return BeautifulSoup(str(nodes[0]), HTML_PARSER)
+    strip_site_furniture(soup, whole_page=True)
     return soup
 
 
