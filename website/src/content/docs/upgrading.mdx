@@ -47,6 +47,17 @@ Sending one now, even as `null`, returns an `unknown_argument` error that names
 the replacement. `compact_budget` still works on `zim_query`, and `cursor` on
 `zim_query`, `zim_browse` and `zim_links`.
 
+### A question goes to the archive that fits it
+
+**Who is affected:** anyone with more than one archive who calls `zim_query`
+without `zim_file_path`. That used to return **No ZIM File Specified** and a list
+of paths. Now the archive that fits the question best answers, and the answer
+starts by naming it. Calls that set `zim_file_path` are unchanged. See
+[several archives](/openzim-mcp/docs/api-reference/#several-archives).
+
+`list available ZIM files` now says what each archive is, one line for each. A
+script that read the JSON array out of the answer should pass `compact=False`.
+
 ### Images arrive as images
 
 **Who is affected:** scripts that read an image out of

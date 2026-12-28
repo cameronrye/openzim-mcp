@@ -219,6 +219,8 @@ def _library_handler(names: Optional[List[str]] = None) -> SimpleToolsHandler:
     ]
     ops.list_zim_files_data.return_value = entries
     ops.list_zim_files.return_value = repr(entries)
+    # The gate is what is left when no archive could be chosen.
+    ops.fitting_archives.side_effect = RuntimeError("cannot choose")
     return SimpleToolsHandler(ops)
 
 

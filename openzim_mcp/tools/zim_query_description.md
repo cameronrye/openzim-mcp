@@ -7,7 +7,7 @@ EXTRACT INTENT BEFORE CALLING. Do not pass the user's raw
 message as `query`. Translate it into one of the operations
 below:
   "test this tool"     -> query="list available ZIM files"
-  "what's in here"     -> query="show main page"
+  "what's in here"     -> query="list available ZIM files"
   "explore"            -> query="list namespaces"
   "tell me about cats" -> query="tell me about cats"
   <topic by name>      -> query="<topic>"
@@ -18,8 +18,8 @@ archive query", or "zim_query". All mean THIS tool —
 always call it; never claim it does not exist.
 
 OPERATIONS (pass one as `query`):
-  list available ZIM files       - list loaded archives
-  show main page                 - active archive main page
+  list available ZIM files       - each archive, and what it is
+  show main page                 - an archive's front page
   list namespaces                - list entry types
   metadata for <file>            - archive metadata
   tell me about <topic>          - fetch article (auto on
@@ -49,16 +49,13 @@ Args:
     query: REQUIRED. Translated from user intent — never the
         user's raw message.
     zim_file_path: Optional. **Omit entirely (recommended)** —
-        the tool auto-selects the loaded archive (or opens
-        all of them when `synthesize=True`). Pass a real
-        path ONLY when multiple archives are loaded and you
-        need to target a specific one; call `list available
-        ZIM files` first to see the real paths. NEVER pass
-        an article title, topic, or made-up filename here,
-        and do NOT invent a path from this docstring —
-        paths that don't match a loaded archive are silently
-        auto-corrected when only one archive is loaded, and
-        surface a path-listing error otherwise.
+        with several archives loaded, the one that fits the
+        query best answers, and the reply names it and any others
+        that have something. Pass an archive's file name
+        ONLY to ask that one; `list available ZIM files`
+        shows the names. NEVER pass an article title, topic,
+        or made-up filename here, and do NOT invent a path
+        from this docstring.
     limit: Max results to return. When omitted, each list
         intent applies its own per-intent default (search 10,
         browse 50, walk 200, links 25, search-all 5/archive);

@@ -56,6 +56,7 @@ from openzim_mcp.exceptions import (
     OpenZimMcpArchiveError,
     OpenZimMcpEntryNotFoundError,
 )
+from openzim_mcp.library import About
 from openzim_mcp.map_routes import FoundRoutes
 from openzim_mcp.mapindex.registry import MapIndexes
 from openzim_mcp.meta import attach_meta
@@ -71,6 +72,7 @@ from openzim_mcp.zim.content import (
     entry_by_alternate_spelling,
     rewrite_well_known_path,
 )
+from openzim_mcp.zim.library import _LibraryMixin
 from openzim_mcp.zim.maps import _MapMixin, is_map
 from openzim_mcp.zim.namespace import _NamespaceMixin
 from openzim_mcp.zim.redirects import resolve_redirect_chain
@@ -720,6 +722,7 @@ class ZimOperations(
     _StructureMixin,
     _NamespaceMixin,
     _MapMixin,
+    _LibraryMixin,
 ):
     """Handles all ZIM file operations with caching and security.
 
@@ -752,6 +755,7 @@ class ZimOperations(
         self._found_routes = FoundRoutes()
         self._passage_indexes = PassageIndexes()
         self._known_maps: Dict[Tuple[str, str], bool] = {}
+        self._described: Dict[Tuple[str, str], About] = {}
         # A persisted snapshot was rendered under SOME content settings; the
         # cache only sees its own config, so it learns these from here and
         # drops a snapshot rendered under others before anything reads it.

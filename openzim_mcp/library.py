@@ -1,0 +1,330 @@
+"""Which archive of a library a question is for.
+
+A library holds an encyclopedia, a dictionary, a few manuals. A question rarely
+says which it is for, and asking back costs a turn that a small model often
+does not recover from. So each archive is asked for its best pages, and what it
+calls them decides: a page named after what was asked nearly always answers it,
+while one that only holds the words somewhere may be about anything.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from pathlib import PurePath
+from typing import (
+    AbstractSet,
+    Dict,
+    Iterable,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
+
+from openzim_mcp.question_words import search_words
+
+# On nearly every page, or about the asking: they do not say what it is about.
+_SMALL = frozenset(
+    "a about an and are around as at be been best by can could did do does for "
+    "from get go had has have how i if in into is it its me my of on or our out "
+    "over please s should so t tell than that the their them then there these "
+    "they thing things this to under up us was way we were what when where which "
+    "who whom whose why will with would you your".split()
+)
+_ASKS_MEANING = re.compile(
+    r"(?:please\s+)?(?:what\s+(?:is|are)\s+)?(?:the\s+)?"
+    r"(?:define|(?:definitions?|meanings?|synonyms?)\s+(?:of|for))\s+(?P<word>\S.*)",
+    re.IGNORECASE,
+)
+_ASKS_WHAT_IT_MEANS = re.compile(
+    r"what\s+(?:does|do|did)\s+(?P<word>\S.*?)\s+mean", re.IGNORECASE
+)
+# A saying can be looked up too, a sentence cannot.
+_MOST_WORDS_IN_A_TERM = 4
+_QUOTES = " \t\"'“”‘’«»„?.!"
+
+# From this score on, an archive is worth asking unseen. A lower one will do
+# when it is twice that of the next, and a lower one still when no other archive
+# has anything to speak of. Of 110 questions to 15 archives, what was below that
+# was as often wrong as right.
+_CLEAR = 0.9
+_CLEAR_ALONE = 0.67
+_CLEAR_FAR_AHEAD = 0.35
+_FAR_AHEAD = 8
+# One whose own name is in the question, as in "search wikipedia for tides".
+_CLEAR_BY_NAME = 0.3
+_WORTH_NAMING = 0.6
+# What a dictionary is worth less, where not the meaning of a word was asked.
+DICTIONARY_LAST = 0.3
+_PAGES_SHOWN = 3
+_OTHERS_SHOWN = 3
+_MOST_PATH = 100
+_MOST_TITLE = 100
+_MOST_DESCRIPTION = 120
+_LANGUAGES_SHOWN = 3
+
+
+class Page(NamedTuple):
+    """A page of an archive."""
+
+    path: str
+    title: str
+    # Whether ``title`` is another name for it, and not its own.
+    other: bool = False
+
+
+class Fit(NamedTuple):
+    """How well one archive fits a question, and its best pages for it."""
+
+    archive: str
+    score: float
+    pages: Tuple[Page, ...] = ()
+    # Whether a title says all that was asked.
+    whole: bool = False
+    # What to look for in it, when that is not what was typed.
+    instead: str = ""
+
+
+class About(NamedTuple):
+    """What an archive is, as far as its own description tells."""
+
+    words: AbstractSet[str]
+    articles: int
+    dictionary: bool = False
+    is_map: bool = False
+    title: str = ""
+    description: str = ""
+    language: str = ""
+    # Those of ``words`` that are in its name or title.
+    called: AbstractSet[str] = frozenset()
+
+    @property
+    def line(self) -> str:
+        """What it is, on one line."""
+        said = _shown(self.title)[:_MOST_TITLE]
+        more = _shown(self.description)[:_MOST_DESCRIPTION].rstrip(". ")
+        if more and more.casefold() != said.casefold():
+            said = f"{said}. {more}" if said else more
+        size = "map" if self.is_map else f"{self.articles:,} pages"
+        spoken = [code for code in _shown(self.language).split(",") if code]
+        if len(spoken) > _LANGUAGES_SHOWN + 1:
+            rest = f" and {len(spoken) - _LANGUAGES_SHOWN} more"
+            spoken = [", ".join(spoken[:_LANGUAGES_SHOWN]) + rest]
+        told = [] if spoken == ["eng"] else spoken
+        return f"{said or 'No title'} ({', '.join([*told, size])})"
+
+
+def _stem(word: str) -> str:
+    """``word`` without its ending, so that "recipes" and "recipe" are one.
+
+    English only, and rough: it only compares titles with questions. "Renew"
+    and "renewable" stay apart, which the archive's own index does not do.
+    """
+    if len(word) <= 3 or not word.isascii():
+        return word
+    for ending, instead in (("sses", "ss"), ("ies", ""), ("ing", ""), ("ed", "")):
+        stem = word[: len(word) - len(ending)] + instead
+        if word.endswith(ending) and len(stem) >= 3:
+            if ending in {"ing", "ed"} and stem[-1] == stem[-2] not in "lsz":
+                return stem[:-1]
+            return stem
+    if word.endswith("s") and not word.endswith("ss"):
+        word = word[:-1]
+    if len(word) > 3 and word[-1] in "ey":
+        word = word[:-1]
+    return word
+
+
+def _words(text: str) -> List[str]:
+    return [word for word in re.split(r"[\W_]+", text.casefold()) if word]
+
+
+def term_asked(query: str) -> Optional[str]:
+    """The word or saying whose meaning ``query`` asks for, if it does."""
+    text = " ".join(query.split()).strip(_QUOTES)
+    asked = _ASKS_WHAT_IT_MEANS.fullmatch(text) or _ASKS_MEANING.fullmatch(text)
+    term = asked.group("word").strip(_QUOTES) if asked else ""
+    return term if 0 < len(term.split()) <= _MOST_WORDS_IN_A_TERM else None
+
+
+def meaning_asked(query: str) -> bool:
+    """Whether ``query`` asks what a word means, as one asks a dictionary."""
+    return term_asked(query) is not None
+
+
+def subject(query: str) -> str:
+    """The words of ``query`` that a page about it would hold."""
+    said = term_asked(query) or search_words(query)
+    kept = [word for word in said.split() if set(_words(word)) - _SMALL]
+    return " ".join(kept) or said
+
+
+def without_its_name(text: str, about: About) -> str:
+    """``text`` without the words the archive is called by.
+
+    "Berlin travel guide" asks a travel guide for Berlin. Its pages do not say
+    that they are in a travel guide.
+    """
+    kept = [word for word in text.split() if not described([word]) <= about.called]
+    return " ".join(kept)
+
+
+def subject_words(query: str) -> List[str]:
+    """What ``query`` is about, each word once and without its ending."""
+    words = _words(subject(query))
+    telling = [word for word in words if word not in _SMALL] or words
+    return list(dict.fromkeys(map(_stem, telling)))
+
+
+def described(texts: Iterable[str]) -> AbstractSet[str]:
+    """The words an archive uses for itself."""
+    return frozenset(_stem(word) for text in texts for word in _words(text))
+
+
+def fit(
+    archive: str,
+    query: str,
+    about: About,
+    pages: Sequence[Page],
+    matches: int,
+    *,
+    meaning: bool = False,
+) -> Optional[Fit]:
+    """How well an archive fits, or ``None`` when it has nothing.
+
+    ``query`` is what to look for, without the words that ask for it.
+    ``pages`` are the archive's best, in its own order, and ``matches`` is how
+    many there are. ``meaning`` says that the meaning of a word was asked for.
+    """
+    asked = subject_words(query)
+    if not asked or not pages:
+        return None
+    titles = [{_stem(word) for word in _words(page.title)} for page in pages]
+    # " | Based Cooking", on every page there is, says nothing about this one.
+    on_all = set.intersection(*titles) - set(asked) if len(titles) > 3 else set()
+    ranked = []
+    for at, title in enumerate(titles):
+        held = sum(word in title for word in asked)
+        share = held / len(asked)
+        # Of two titles that say it, the one that says little else is closer.
+        spare = held / (len(title - on_all) or 1)
+        worth = share * (0.7 + 0.3 * min(spare, 1.0))
+        ranked.append((worth * (0.85 if pages[at].other else 1), -at, share))
+    ranked.sort(reverse=True)
+    best = ranked[0][0]
+    named = sum(word in about.words for word in asked) / len(asked)
+    common = min(math.log1p(matches) / math.log1p(max(about.articles, 1)), 1.0)
+    score = 2 * best + named + 0.4 * common
+    if about.dictionary:
+        # It has a page for nearly every word, and says least about each.
+        score += 1.2 if meaning else -DICTIONARY_LAST
+    if about.is_map:
+        # The question was not one for a map, which has only names to offer.
+        score -= 0.5
+    # One page may have been found under several names. Its best one counts.
+    shown: Dict[str, Page] = {}
+    for _, at, _ in ranked:
+        shown.setdefault(pages[-at].path, pages[-at])
+    return Fit(
+        archive,
+        score,
+        tuple(shown.values())[:_PAGES_SHOWN],
+        whole=any(share >= 1 for _, _, share in ranked),
+    )
+
+
+def clear_winner(fits: Sequence[Fit]) -> bool:
+    """Whether to answer from the first, rather than show what there is."""
+    if not fits:
+        return False
+    first = fits[0]
+    if first.whole or first.score >= _CLEAR:
+        return True
+    next_best = fits[1].score if len(fits) > 1 else 0.0
+    least = _CLEAR_ALONE
+    if first.score >= _FAR_AHEAD * next_best:
+        least = _CLEAR_FAR_AHEAD
+    if first.instead:
+        least = _CLEAR_BY_NAME
+    return first.score >= max(least, 2 * next_best)
+
+
+def _shown(text: str) -> str:
+    """``text`` from an archive, safe between backticks and on one line."""
+    return " ".join(text.replace("`", "'").split())
+
+
+def archive_names(archives: Sequence[str]) -> List[str]:
+    """What to call each archive: its file name, unless two share it."""
+    names = [PurePath(archive).name for archive in archives]
+    return [
+        archive if names.count(name) > 1 else name
+        for archive, name in zip(archives, names)
+    ]
+
+
+def _name_of(archive: str, archives: Sequence[str]) -> str:
+    """What to call one archive of a library."""
+    return dict(zip(archives, archive_names(archives))).get(archive, archive)
+
+
+def no_page_called(name: str, count: int) -> str:
+    """That no archive has a page of that name."""
+    called = _shown(name)[:_MOST_TITLE]
+    return f"None of the {count} archives has a page called `{called}`."
+
+
+def introduction(chosen: str, fits: Sequence[Fit], archives: Sequence[str]) -> str:
+    """Which archive an answer is from, and where else there is something.
+
+    ``archives`` are all there are: two of them may have the same name.
+    """
+    first = next((found for found in fits if found.archive == chosen), None)
+    sure = first is not None and (first.whole or first.score >= _CLEAR)
+    others = [
+        found
+        for found in fits
+        if found.archive != chosen
+        and (found.whole or found.score >= _WORTH_NAMING or not sure)
+    ][:_OTHERS_SHOWN]
+    name = _name_of(chosen, archives)
+    text = f"From `{name}`, the best match of {len(archives)} archives."
+    if others:
+        also = [
+            f"`{_name_of(found.archive, archives)}`"
+            + (
+                f" (`{_shown(found.pages[0].path)}`)"
+                if found.pages and len(found.pages[0].path) <= _MOST_PATH
+                else ""
+            )
+            for found in others
+        ]
+        text += (
+            f" Also in {', '.join(also)}: ask again with `zim_file_path` set to "
+            "one of these names."
+        )
+    return text + "\n\n"
+
+
+def closest(fits: Sequence[Fit], archives: Sequence[str], name: str = "") -> str:
+    """What there is when no page is plainly about the question, or has ``name``."""
+    shown = [found for found in fits if found.pages][: _OTHERS_SHOWN + 1]
+    count = len(archives)
+    lead = f"No page in the {count} archives is plainly about this."
+    if name:
+        lead = no_page_called(name, count)
+    if not shown:
+        return lead
+    lines = [f"{lead} These hold the words:", ""]
+    for found in shown:
+        lines.append(f"**`{_name_of(found.archive, archives)}`**")
+        for page in found.pages:
+            lines.append(f"- `{_shown(page.path)}`: {_shown(page.title)[:_MOST_TITLE]}")
+        lines.append("")
+    lines.append(
+        "To read one, ask `get article <path>`. To search one archive, ask again "
+        "with `zim_file_path` set to its name."
+    )
+    return "\n".join(lines)

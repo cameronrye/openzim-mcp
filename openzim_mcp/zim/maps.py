@@ -105,6 +105,11 @@ class _Bounds(NamedTuple):
         lon = (self.west + self.east) / 2
         return (self.south + self.north) / 2, (lon + 180) % 360 - 180
 
+    def cover(self, lat: float, lon: float) -> bool:
+        """Whether a point is on the map."""
+        inside = any(self.west <= at <= self.east for at in (lon, lon + 360))
+        return inside and self.south <= lat <= self.north
+
 
 _WHOLE_WORLD = _Bounds(-180.0, -85.0, 180.0, 85.0)
 
@@ -353,6 +358,21 @@ def _find_places(
             if places:
                 return _nearest_to(places, towns)[:_MAX_PLACES]
     return []
+
+
+def _is_surely(name: str, places: List[NamedPlace]) -> bool:
+    """Whether ``places`` are what somebody who says ``name`` has in mind.
+
+    A map has a butcher called London and a street called after Rome. Its towns,
+    a kind of place ("the airport") and a whole name of several words are meant.
+    """
+    wanted = fold_name(name).removeprefix("the ")
+    if is_kind(wanted):
+        return True
+    called = [
+        place for place in places if wanted in map(fold_name, place.label.split(" / "))
+    ]
+    return any(" " in wanted or place.kind in TOWN_CLASSES for place in called)
 
 
 def _in_index(lookup: _Lookup, name: str, *, whole: bool = False) -> List[NamedPlace]:
@@ -611,6 +631,36 @@ class _MapMixin:
                 max_chars=max_chars,
                 drawing=drawing,
             )
+
+    def map_knows(
+        self, archive: Archive, path: Path, question: MapQuestion, *, wait: bool
+    ) -> Optional[List[str]]:
+        """Whether a map covers the places a question names: ``None`` if not.
+
+        Otherwise, those of them that may well mean something else. Without
+        ``wait``, a map that was not indexed yet knows its towns and landmarks
+        only.
+        """
+        bounds = _map_bounds(archive)
+        if bounds is None:
+            return None
+        lookup = _Lookup(self._map_indexes, archive, path, start=wait)
+        names = [question.place]
+        if question.ask in ("far", "route") and question.what:
+            names.append(question.what)
+        doubtful = []
+        for name in names:
+            point = parse_coordinates(name)
+            if point:
+                if not bounds.cover(*point):
+                    return None
+                continue
+            places = _find_places(archive, bounds, name, lookup)
+            if not places:
+                return None
+            if not _is_surely(name, places):
+                doubtful.append(name)
+        return doubtful
 
     def show_on_map(
         self,

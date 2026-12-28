@@ -41,6 +41,7 @@ from .exceptions import (
 )
 from .image_content import as_picture
 from .intent_parser import IntentParser, _strip_quote_pair, safe_regex_sub
+from .library_routing import Choice, _LibraryRoutingMixin, ask_for_the_term, ask_instead
 from .linkgraph.reader import LinkGraphUnavailable
 from .meta import build_meta, format_footer, remeasure
 from .onboarding import acquisition_hint_markdown
@@ -232,6 +233,7 @@ class SimpleToolsHandler(
     _DisambiguationMixin,
     _RerankMixin,
     _SubjectSectionMixin,
+    _LibraryRoutingMixin,
 ):
     """Handler for simple, intelligent MCP tools."""
 
@@ -861,6 +863,7 @@ class SimpleToolsHandler(
                 title_probe=title_probe,
                 query_rewrite_enabled=self.zim_operations.config.query_rewrite.enabled,
             )
+            ask_for_the_term(query, intent, params)
             # Normalize the freshly-parsed params (pre-rewrite stash +
             # defence-in-depth politeness strip) and validate the
             # extracted topic / search tail. Mutates ``params`` in place
@@ -899,7 +902,7 @@ class SimpleToolsHandler(
             # cap/footer like every other markdown response.
             if intent == "list_files":
                 return self._finalize_compact_response(
-                    self.zim_operations.list_zim_files(),
+                    self._list_archives(options),
                     intent=intent,
                     confidence=confidence,
                     options=options,
@@ -932,6 +935,7 @@ class SimpleToolsHandler(
                 )
                 if hinted_archive and not zim_file_path:
                     zim_file_path = hinted_archive
+            choice: Optional[Choice] = None
             if intent == "search_all":
                 zim_file_path = zim_file_path or ""
             elif not zim_file_path:
@@ -952,6 +956,24 @@ class SimpleToolsHandler(
                 if not zim_file_path:
                     zim_file_path = self._auto_select_zim_file()
                 if not zim_file_path:
+                    choice = self._choose_archive(query, intent, params, options)
+                if choice and choice.answer:
+                    self._track("library_without_a_clear_match")
+                    return self._finalize_compact_response(
+                        choice.answer,
+                        intent=intent,
+                        confidence=confidence,
+                        options=options,
+                        low_confidence_note="",
+                        handler_reason=None,
+                        handler_suggestions=None,
+                        server_authored=choice.server_authored,
+                    )
+                if choice:
+                    self._track("library_archive_chosen")
+                    zim_file_path = choice.archive
+                    ask_instead(choice, intent, params)
+                if not zim_file_path:
                     # D-G1: route the gate through the finalize pipeline
                     # like every other markdown response. The early return
                     # skipped the compact cap entirely, so a 12-archive
@@ -960,7 +982,7 @@ class SimpleToolsHandler(
                     # 2,000-char cap) was silently inert on the response a
                     # small model hits FIRST.
                     return self._finalize_compact_response(
-                        self._no_zim_file_response(intent),
+                        self._no_zim_file_response(intent, options),
                         intent="no_zim_file_specified",
                         confidence=1.0,
                         options=options,
@@ -1044,8 +1066,9 @@ class SimpleToolsHandler(
                 low_confidence_note=low_confidence_note,
                 handler_reason=handler_reason,
                 handler_suggestions=handler_suggestions,
-                server_authored=server_authored,
+                server_authored=server_authored and not (choice and choice.lead),
                 refit=refit,
+                lead=choice.lead if choice else "",
             )
             return result if image is None else [result, image]
 
@@ -1191,6 +1214,7 @@ class SimpleToolsHandler(
         handler_suggestions: Optional[List[Dict[str, str]]],
         server_authored: bool = False,
         refit: Optional[Callable[[int], Optional[str]]] = None,
+        lead: str = "",
     ) -> str:
         """Apply the compact-mode post-processing pipeline to a handler result:
         link-strip, snippet-truncate, low-confidence note, intent/rerank
@@ -1199,6 +1223,9 @@ class SimpleToolsHandler(
 
         ``refit`` is the handler's ``_HandlerResult.refit``: an over-budget
         page is re-rendered through it before the size cap gets to cut it.
+
+        ``lead`` goes in front of the result once that is capped: it says which
+        archive answered, and some results only cut well as a whole.
         """
         result = (
             self._shape_compact_body(result, intent=intent, options=options)
@@ -1237,7 +1264,7 @@ class SimpleToolsHandler(
             # appended beforehand is the first thing an over-budget
             # response loses.
             if not options.get("compact", False):
-                result = result + telemetry_markers
+                result = lead + result + telemetry_markers
         if options.get("compact", False):
             # Belt-and-suspenders cap: even after every per-intent
             # trim, a backend can return more than the simple-mode
@@ -1276,6 +1303,7 @@ class SimpleToolsHandler(
                         intent=intent,
                         will_wrap=will_wrap,
                         telemetry_markers=telemetry_markers,
+                        lead=lead,
                         handler_reason=handler_reason,
                         handler_suggestions=handler_suggestions,
                     )
@@ -1304,6 +1332,7 @@ class SimpleToolsHandler(
                     intent=intent,
                     will_wrap=will_wrap,
                     telemetry_markers=telemetry_markers,
+                    lead=lead,
                     handler_reason=handler_reason,
                     handler_suggestions=handler_suggestions,
                 )
@@ -1355,6 +1384,7 @@ class SimpleToolsHandler(
         intent: str,
         will_wrap: bool,
         telemetry_markers: str,
+        lead: str,
         handler_reason: Optional[str],
         handler_suggestions: Optional[List[Dict[str, str]]],
     ) -> Tuple[str, bool]:
@@ -1378,6 +1408,7 @@ class SimpleToolsHandler(
             was_truncated = len(result) < pre_cap_chars
         if telemetry_markers and isinstance(result, str):
             result = result + telemetry_markers
+        result = lead + result
         if will_wrap and isinstance(result, str):
             result = self._wrap_retrieved_content(result)
 
@@ -5761,6 +5792,14 @@ class SimpleToolsHandler(
                 hits.append(real_path)
         return hits[0] if len(hits) == 1 else None
 
+    def _list_archives(self, options: Dict[str, Any]) -> str:
+        """What is loaded: what each archive is, or every detail of its file."""
+        if options.get("compact", False):
+            described = self._library_described(options)
+            if described:
+                return described
+        return self.zim_operations.list_zim_files()
+
     def _no_archives_loaded(self) -> bool:
         """True when the allowed directories hold no archive at all.
 
@@ -5805,7 +5844,9 @@ class SimpleToolsHandler(
                     paths.append(p)
         return paths
 
-    def _no_zim_file_response(self, intent: Optional[str] = None) -> str:
+    def _no_zim_file_response(
+        self, intent: Optional[str] = None, options: Optional[Dict[str, Any]] = None
+    ) -> str:
         """The gate reached when no archive could be selected.
 
         Post-v2.0.5 D-M: callers hitting the ambiguous-archive gate (2+
@@ -5849,6 +5890,18 @@ class SimpleToolsHandler(
                 "No ZIM archives are loaded — the allowed directories "
                 "contain no `.zim` files, so there is nothing to search.\n\n"
                 f"{acquisition_hint_markdown()}"
+            )
+        lines = self._library_lines(options or {})
+        if lines:
+            if intent == "main_page":
+                return (
+                    f"{self._library_described(options or {})}\n\nFor the front page of one, ask "
+                    "`show main page` with `zim_file_path` set to its name."
+                )
+            return (
+                "**No ZIM File Specified**\n\n"
+                "This asks about one archive, and more than one is loaded. Ask again "
+                f"with `zim_file_path` set to the name of one:\n\n{lines}"
             )
         paths = self._loaded_archive_paths()
         shown = paths[: self._GATE_INLINE_PATH_LIMIT]

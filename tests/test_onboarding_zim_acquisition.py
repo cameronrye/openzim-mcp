@@ -714,6 +714,7 @@ def test_query_gate_keeps_the_ambiguous_advice_when_archives_exist() -> None:
         {"path": "/zim/wiktionary.zim"},
     ]
     operations.list_zim_files.return_value = "Found 2 ZIM files"
+    operations.fitting_archives.side_effect = RuntimeError("cannot choose")
 
     result = SimpleToolsHandler(operations).handle_zim_query("search for biology")
 
