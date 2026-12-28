@@ -675,11 +675,12 @@ def lead_with_a_title(rows: List[Dict[str, Any]], query: str) -> List[Dict[str, 
     asked = subject_words(query)
     if len(asked) < 2 or not rows:
         return rows
-    said = [share_said(asked, str(row.get("title") or "")) for row in rows]
-    best = max(said)
-    if said[0] or best < 0.5:
+    titles = [str(row.get("title") or "") for row in rows]
+    said = [share_said(asked, title) for title in titles]
+    if said[0] or max(said) < 0.5:
         return rows
-    at = said.index(best)
+    # Of two that say as much, the one that says little else.
+    at = max(range(len(rows)), key=lambda n: (said[n], -len(titles[n].split()), -n))
     return [rows[at], *rows[:at], *rows[at + 1 :]]
 
 

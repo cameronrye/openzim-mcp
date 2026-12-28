@@ -103,6 +103,7 @@ class TestACommandStillIs:
             ("show me all the archives", "list_files", {}),
             ("what archives are there?", "list_files", {}),
             ("which zim files are loaded", "list_files", {}),
+            ("list the files available", "list_files", {}),
             ("list the namespaces", "list_namespaces", {}),
             ("show me all namespaces", "list_namespaces", {}),
             ("show homepage", "main_page", {}),
@@ -274,6 +275,10 @@ class TestTheFirstResult:
         assert self._order("beaches in Croatia", "Neum", "Croatia", "Croatia (east)")[
             :2
         ] == ["Croatia", "Neum"]
+
+    def test_of_equals_the_one_that_says_little_else(self) -> None:
+        titles = ("Digital divide", "Internet protocol suite", "Internet")
+        assert self._order("history of the internet", *titles)[0] == "Internet"
 
     def test_a_numeral_is_a_number(self) -> None:
         assert subject_words("World War II") == subject_words("world war 2")
