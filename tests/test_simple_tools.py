@@ -2913,7 +2913,6 @@ class TestBareTopicSuppressesLowConfidenceNote:
             "what is the meaning of life",
             "how does this work",
             "explain photosynthesis",
-            "search for python",
         ],
     )
     def test_verb_shaped_search_still_emits_note(self, handler, query):

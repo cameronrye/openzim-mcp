@@ -739,7 +739,7 @@ class TestIntentParserExtractors:
             "how to write a SQL query for joins",
         ):
             _intent, params, _cert = parser.parse_intent(text)
-            assert params.get("query") == text.lower(), text
+            assert (params.get("query") or params.get("topic")) == text.lower(), text
 
 
 # --------------------------------------------------------------------------

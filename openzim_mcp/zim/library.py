@@ -139,15 +139,16 @@ class _LibraryMixin:
             """Resolve via ``ZimOperations`` on the concrete coordinator."""
 
     def _each_archive(
-        self, look: Callable[[Archive, Path], Optional[Fit]]
+        self, look: Callable[[Archive, Path], Optional[Fit]], only: Optional[str] = None
     ) -> List[Fit]:
-        """What ``look`` makes of every archive, the best first.
+        """What ``look`` makes of every archive, or of one, the best first.
 
         An archive that cannot be read is passed over: the others may answer.
         """
         fits = []
         end = time.monotonic() + _MOST_SECONDS
-        for row in self.list_zim_files_data():
+        rows = [{"path": only}] if only else self.list_zim_files_data()
+        for row in rows:
             name = str(row.get("path") or "")
             try:
                 path = self._validate_zim_path(name)
@@ -207,10 +208,13 @@ class _LibraryMixin:
                         fits.sort(key=lambda found: -found.score)
         return fits
 
-    def archives_with(self, name: str, *, begins: bool = False) -> List[Fit]:
+    def archives_with(
+        self, name: str, *, begins: bool = False, only: Optional[str] = None
+    ) -> List[Fit]:
         """The archives with a page called ``name``, by title or by path.
 
-        With ``begins``, one whose title begins that way will do.
+        With ``begins``, one whose title begins that way will do. ``only`` is
+        the path of the one archive to look in.
         """
         wanted = fold_name(name.replace("_", " "))
         if not wanted:
@@ -241,7 +245,7 @@ class _LibraryMixin:
             size = math.log1p(archive.article_count) / 100
             return Fit(str(path), 1.0 + by_path + size, (pages[0],), whole=True)
 
-        return self._each_archive(look)
+        return self._each_archive(look, only)
 
     def describe_library(self) -> str:
         """What each archive is, one line for each."""

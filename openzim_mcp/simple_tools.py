@@ -226,6 +226,13 @@ def _simple_halves_of_stripped_clauses(
     )
 
 
+# Requests that begin with a word that can also begin a title.
+_READS_LIKE_A_COMMAND = frozenset(
+    "binary get_section links related search structure suggestions summary toc".split()
+)
+_MOST_WORDS_IN_A_TITLE = 8
+
+
 class SimpleToolsHandler(
     _ArticleBodyMixin,
     _ChainMixin,
@@ -395,6 +402,23 @@ class SimpleToolsHandler(
                 return False
 
         return probe
+
+    def _names_a_page(self, query: str, zim_file_path: Optional[str]) -> bool:
+        """Whether the whole request is what a page is called.
+
+        "Brief encounter" is then the film, not a brief look at "encounter".
+        """
+        name = query.strip(" ?.!")
+        if not 1 < len(name.split()) <= _MOST_WORDS_IN_A_TITLE:
+            return False
+        try:
+            only = self._probe_archive_path(zim_file_path)
+            found = self.zim_operations.archives_with(name, only=only)
+        except Exception as e:
+            logger.debug("could not look for a page called %r: %s", name, e)
+            return False
+        # The suite's mock operations answer every method with a mock.
+        return isinstance(found, list) and bool(found)
 
     def _run_query_rewrite_probes(
         self, query: str, zim_file_path: Optional[str]
@@ -619,24 +643,9 @@ class SimpleToolsHandler(
             # ``search for photosythesis`` searched the misspelling,
             # ``search for biology limit=10`` searched the literal
             # ``biology limit=10``, and quoted queries kept their quotes.
-            # Fall back to ``tail`` only when the extractor could NOT strip the
-            # verb (search_q still begins with a search verb), so the handler
-            # never searches the literal verb word.
-            if tail and re.match(
-                r"^\s*(?:search|find|look)\b", search_q, re.IGNORECASE
-            ):
-                # The raw tail skipped parse_intent's cleanup, so a term
-                # that legitimately starts with a verb word (``"find
-                # me"``, ``search warrant limit=5``) would resurrect the
-                # quotes / leaked params the extractor already stripped.
-                # Re-apply the same strips before the swap; fall back to
-                # ``search_q`` when the cleanup empties the tail.
-                cleaned_tail = _strip_quote_pair(
-                    IntentParser._strip_param_leaks(tail)
-                ).strip()
-                params["query"] = cleaned_tail or search_q
-            else:
-                params["query"] = search_q
+            # Terms that still begin with ``search`` are a name ("search and
+            # rescue dogs"): the extractor strips the verb whenever it is one.
+            params["query"] = search_q
         return None
 
     @staticmethod
@@ -863,6 +872,11 @@ class SimpleToolsHandler(
                 title_probe=title_probe,
                 query_rewrite_enabled=self.zim_operations.config.query_rewrite.enabled,
             )
+            if intent in _READS_LIKE_A_COMMAND and self._names_a_page(
+                query, zim_file_path
+            ):
+                intent, confidence = "tell_me_about", 0.85
+                params = {"topic": query}
             ask_for_the_term(query, intent, params)
             # Normalize the freshly-parsed params (pre-rewrite stash +
             # defence-in-depth politeness strip) and validate the
