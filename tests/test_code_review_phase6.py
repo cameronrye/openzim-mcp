@@ -30,7 +30,6 @@ class _PassthroughReranker:
 class _Handler(_RerankMixin):
     def __init__(self):
         self.zim_operations = MagicMock()
-        self.zim_operations.config.ml.reranker.final_top_k = 10
         self.tracked = []
 
     def _track(self, event):  # noqa: D401 - test stub

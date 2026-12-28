@@ -9,7 +9,14 @@ from typing import Any, List, Literal, Optional, Self
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from .defaults import CACHE, CONTENT, META, SEARCH, VALID_TOOL_MODES
+from .defaults import (
+    CACHE,
+    CONTENT,
+    META,
+    SEARCH,
+    SSE_TRANSPORT_REMOVED,
+    VALID_TOOL_MODES,
+)
 from .exceptions import OpenZimMcpConfigurationError
 from .instructions import BOTH_INSTRUCTION_SOURCES_SET, instructions_path_from, is_blank
 from .rate_limiter import RateLimitConfig
@@ -221,19 +228,6 @@ class RerankerConfig(BaseModel):
             "OPENZIM_MCP_ML__RERANKER__MODEL_ID (e.g., jina-reranker-v3)."
         ),
     )
-    final_top_k: int = Field(
-        default=10,
-        ge=1,
-        le=100,
-        description=(
-            "DEPRECATED, removed in 4.0.0, and read by nothing: setting it "
-            "only logs a deprecation notice on start. It used to cap the "
-            "cross-archive `search all files` rerank at this many hits in "
-            "total, which emptied every archive whose hits scored below the "
-            "cut. Rerank only reorders now, on every path; `limit` alone "
-            "sizes the answer."
-        ),
-    )
     max_query_length: int = Field(default=256, ge=1, le=4096)
     max_passage_length: int = Field(default=512, ge=1, le=8192)
     min_query_tokens: int = Field(
@@ -385,23 +379,21 @@ class OpenZimMcpConfig(BaseSettings):
             "zim_links, zim_health."
         ),
     )
-    transport: Literal["stdio", "http", "sse"] = Field(
+    transport: Literal["stdio", "http"] = Field(
         default="stdio",
         description=(
-            "Transport protocol: 'stdio' (default), 'http' (streamable HTTP), "
-            "or 'sse' (DEPRECATED, removed in 4.0.0 — legacy SSE, no auth "
-            "middleware, intended for local use)"
+            "Transport protocol: 'stdio' (default) or 'http' (streamable HTTP)"
         ),
     )
     host: str = Field(
         default="127.0.0.1",
-        description="HTTP bind host (only used when transport='http' or 'sse')",
+        description="HTTP bind host (only used when transport='http')",
     )
     port: int = Field(
         default=8000,
         ge=1,
         le=65535,
-        description="HTTP bind port (only used when transport='http' or 'sse')",
+        description="HTTP bind port (only used when transport='http')",
     )
     auth_token: Optional[SecretStr] = Field(
         default=None,
@@ -417,9 +409,7 @@ class OpenZimMcpConfig(BaseSettings):
             "bind a non-loopback host without OPENZIM_MCP_AUTH_TOKEN. "
             "Intended for closed networks (Docker bridge, Tailscale-only, "
             "isolated LAN) where the network itself is the trust boundary. "
-            "Logs a WARNING naming the bound host on every startup. "
-            "Does not apply to --transport sse — SSE has no auth middleware "
-            "to reason about and remains localhost-only."
+            "Logs a WARNING naming the bound host on every startup."
         ),
     )
     cors_origins: List[str] = Field(
@@ -568,6 +558,14 @@ class OpenZimMcpConfig(BaseSettings):
             raise OpenZimMcpConfigurationError(
                 f"Invalid tool mode: {v}. Must be one of {VALID_TOOL_MODES}"
             )
+        return v
+
+    @field_validator("transport", mode="before")
+    @classmethod
+    def explain_removed_transport(cls, v: Any) -> Any:
+        """Name the replacement instead of only listing the valid values."""
+        if v == "sse":
+            raise OpenZimMcpConfigurationError(SSE_TRANSPORT_REMOVED)
         return v
 
     @field_validator("cors_origins")

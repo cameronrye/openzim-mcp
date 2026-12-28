@@ -198,38 +198,6 @@ def test_safe_default_check_skipped_for_stdio():
     check_safe_startup(config)  # no raise
 
 
-@pytest.mark.parametrize(
-    "host, should_start",
-    [
-        ("127.0.0.1", True),
-        ("::1", True),
-        ("localhost", True),
-        ("0.0.0.0", False),
-        ("192.168.1.5", False),
-    ],
-)
-def test_safe_default_startup_check_sse(host, should_start):
-    """SSE has no auth middleware — non-localhost is refused regardless of token."""
-    from openzim_mcp.exceptions import OpenZimMcpConfigurationError
-    from openzim_mcp.http_app import check_safe_startup
-
-    config = MagicMock()
-    config.transport = "sse"
-    config.host = host
-    # Token presence should not change the SSE outcome — there is no middleware
-    # to enforce it on the SSE path.
-    config.auth_token = SecretStr("any-token")
-    config.insecure_disable_auth = False
-
-    if should_start:
-        check_safe_startup(config)
-    else:
-        with pytest.raises(OpenZimMcpConfigurationError) as exc:
-            check_safe_startup(config)
-        assert "SSE transport" in str(exc.value)
-        assert "127.0.0.1" in str(exc.value)
-
-
 def test_insecure_disable_auth_allows_public_http_no_token(caplog):
     """With the bypass set, public HTTP bind without token is allowed and warns."""
     from openzim_mcp.http_app import check_safe_startup
@@ -247,22 +215,6 @@ def test_insecure_disable_auth_allows_public_http_no_token(caplog):
         "INSECURE" in rec.getMessage() and "0.0.0.0" in rec.getMessage()
         for rec in caplog.records
     ), "expected loud WARNING naming the bound host"
-
-
-def test_insecure_disable_auth_does_not_apply_to_sse():
-    """Bypass is HTTP-only — SSE still refuses non-loopback even when set."""
-    from openzim_mcp.exceptions import OpenZimMcpConfigurationError
-    from openzim_mcp.http_app import check_safe_startup
-
-    config = MagicMock()
-    config.transport = "sse"
-    config.host = "0.0.0.0"
-    config.auth_token = None
-    config.insecure_disable_auth = True
-
-    with pytest.raises(OpenZimMcpConfigurationError) as exc:
-        check_safe_startup(config)
-    assert "SSE transport" in str(exc.value)
 
 
 def test_insecure_disable_auth_redundant_when_token_already_set(caplog):

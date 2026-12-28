@@ -191,12 +191,23 @@ def test_config_accepts_http_transport():
     assert cfg.transport == "http"
 
 
-def test_config_accepts_sse_transport():
-    """Transport accepts 'sse' value."""
+@pytest.mark.parametrize("how", ["argument", "environment"])
+def test_config_says_where_the_sse_transport_went(how, monkeypatch):
+    """Removed in 4.0.0. The refusal has to carry the replacement, because an
+    env file or an MCP client config is all some operators ever see."""
     from openzim_mcp.config import OpenZimMcpConfig
+    from openzim_mcp.exceptions import OpenZimMcpConfigurationError
 
-    cfg = OpenZimMcpConfig(allowed_directories=[TMP_DIR], transport="sse")
-    assert cfg.transport == "sse"
+    kwargs = {"transport": "sse"} if how == "argument" else {}
+    if how == "environment":
+        monkeypatch.setenv("OPENZIM_MCP_TRANSPORT", "sse")
+
+    with pytest.raises(OpenZimMcpConfigurationError) as exc:
+        OpenZimMcpConfig(allowed_directories=[TMP_DIR], **kwargs)
+    said = str(exc.value)
+    assert "removed in 4.0.0" in said
+    assert "'http'" in said
+    assert "/mcp" in said
 
 
 def test_config_rejects_invalid_transport():

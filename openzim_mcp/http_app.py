@@ -153,25 +153,16 @@ def _configured_token(config: object) -> Optional[str]:
 def check_safe_startup(config: object) -> None:
     """Refuse to start if a network transport is exposed unsafely.
 
-    Applied to network transports ('http' and 'sse'). Behavior differs:
-
-    For transport='http' (streamable-HTTP, has bearer-auth + CORS middleware):
+    Applied to transport='http' (streamable HTTP):
       * host=127.0.0.1, token unset    → OK (localhost-only, no auth)
       * host=127.0.0.1, token set      → OK
       * host=any other,  token unset   → REFUSE
       * host=any other,  token set     → OK
 
-    For transport='sse' (no auth middleware):
-      * host=127.0.0.1                 → OK
-      * host=any other                 → REFUSE (no token escape — there
-                                                 is no middleware to enforce
-                                                 a token on the SSE path)
-
     Raises:
         OpenZimMcpConfigurationError: when binding unsafely.
     """
-    transport = getattr(config, "transport", None)
-    if transport not in ("http", "sse"):
+    if getattr(config, "transport", None) != "http":
         return
     host = getattr(config, "host", None)
     is_localhost = isinstance(host, str) and _is_loopback_host(host)
@@ -189,16 +180,6 @@ def check_safe_startup(config: object) -> None:
             UserWarning,
             stacklevel=2,
         )
-    if transport == "sse":
-        if not is_localhost:
-            raise OpenZimMcpConfigurationError(
-                f"SSE transport bound to {host} is not allowed. SSE has no "
-                "auth middleware in this server, so it must bind 127.0.0.1. "
-                "For exposed deployments use --transport http (streamable "
-                "HTTP) with OPENZIM_MCP_AUTH_TOKEN. "
-                "OPENZIM_MCP_INSECURE_DISABLE_AUTH does not apply to SSE."
-            )
-        return
     has_token = _configured_token(config) is not None
     if not is_localhost and not has_token:
         if getattr(config, "insecure_disable_auth", False):
@@ -1109,15 +1090,7 @@ def serve_streamable_http(
     # the frame by the time it runs, and everything above has already had its
     # say. See JsonRpcFrameGateMiddleware.
     #
-    # This covers streamable HTTP only. The deprecated ``sse`` transport is
-    # served by ``MCPServer.run(transport="sse")``, which builds and runs its
-    # own ASGI app inside the SDK and never reaches here — so over SSE a
-    # malformed frame draws the SDK's bare ``400 Could not parse message``.
-    # Wiring the gate there means reimplementing ``run_sse_async``'s uvicorn
-    # and transport-security setup for a transport already deprecated for
-    # removal in 4.0.0; the gap is recorded here and asserted by
-    # ``TestTheFrameGateCoversStreamableHttpOnly`` rather than left to be
-    # discovered again. stdio is covered separately, by ``_StdinFrames``.
+    # stdio is covered separately, by ``_StdinFrames``.
     app.add_middleware(JsonRpcFrameGateMiddleware)
     # Next: the GET stream's resume header, dropped before the SDK can fault
     # on it. See UnsupportedResumeHeaderMiddleware.

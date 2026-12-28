@@ -200,7 +200,7 @@ class LiveServer:
     process: subprocess.Popen
     host: str
     port: int
-    transport: str  # "http" | "sse" | "stdio"
+    transport: str  # "http" | "stdio"
     token: Optional[str] = None
     stderr_path: Optional[Path] = None
     extra: dict = field(default_factory=dict)
@@ -307,11 +307,10 @@ def _spawn(  # NOSONAR(python:S3776)
         stderr_path=stderr_path,
     )
 
-    # Wait for readiness. http transport exposes /healthz; sse uses
-    # FastMCP's built-in app which doesn't, so we fall back to a TCP probe.
-    # stdio has no readiness probe — the caller drives the process directly.
-    if transport in ("http", "sse"):
-        _wait_for_ready(server, proc, cmd, host, port, transport, stderr_path)
+    # Wait for readiness: the http transport exposes /healthz. stdio has no
+    # readiness probe — the caller drives the process directly.
+    if transport == "http":
+        _wait_for_ready(server, proc, cmd, host, port, stderr_path)
 
     return server
 
@@ -322,7 +321,6 @@ def _wait_for_ready(  # NOSONAR(python:S3776)
     cmd: List[str],
     host: str,
     port: int,
-    transport: str,
     stderr_path: Optional[Path],
 ) -> None:
     """Block until the server reports ready, or raise on timeout/early exit."""
@@ -339,13 +337,9 @@ def _wait_for_ready(  # NOSONAR(python:S3776)
                 f"Stderr:\n{stderr_text}"
             )
         try:
-            if transport == "http":
-                resp = httpx.get(f"http://{host}:{port}/healthz", timeout=0.5)
-                if resp.status_code == 200:
-                    return
-            else:  # sse
-                with socket.create_connection((host, port), timeout=0.5):
-                    return
+            resp = httpx.get(f"http://{host}:{port}/healthz", timeout=0.5)
+            if resp.status_code == 200:
+                return
         except Exception as e:  # pragma: no cover
             last_err = e
         time.sleep(0.1)

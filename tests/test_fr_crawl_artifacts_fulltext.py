@@ -508,7 +508,6 @@ def test_the_cross_archive_rerank_cannot_lift_an_artefact_back():
         },
     ]
     handler = _bare_handler()
-    handler.zim_operations.config.ml.reranker.final_top_k = 10
     with patch(
         "openzim_mcp.ml.reranker.BGEReranker.get",
         return_value=_artefact_loving_reranker(),

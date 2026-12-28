@@ -103,7 +103,7 @@ openzim-mcp/
 │   ├── main.py                 # CLI entry point and arg parsing
 │   ├── server.py               # MCP server setup, transport selection
 │   ├── instructions.py         # Server instructions: built-in text per mode, operator override
-│   ├── http_app.py             # Streamable HTTP / SSE transport, auth, CORS, health
+│   ├── http_app.py             # Streamable HTTP transport, auth, CORS, health
 │   ├── config.py               # Pydantic config + env var bindings
 │   ├── defaults.py             # Default values and tunables
 │   ├── security.py             # Path validation, traversal protection, sanitization

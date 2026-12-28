@@ -1,11 +1,35 @@
 ---
 title: Upgrading
-summary: What breaks between versions and what to do about it — the v3.5 sidecar rebuild, v2 to v3 for subscription clients and sidecars, and the v1 to v2 mapping.
+summary: What breaks between versions and what to do about it — the sse transport removed in v4, the v3.5 sidecar rebuild, v2 to v3, and the v1 to v2 mapping.
 group: Operate
 sidebar_order: 6
 ---
 
 Newest first. Most sections concern crossing a major boundary; v3.5 gets its own because it makes existing link-graph sidecars unusable. A minor release can still change behaviour without breaking a call — v3.1.0 stopped the reranker downloading its own model and moved caller-error logs from ERROR to WARNING — so read the `Upgrade notes` block of any release you move to.
+
+## v3 → v4
+
+### The `sse` transport is gone
+
+**Who is affected:** anyone starting the server with `--transport sse` or
+`OPENZIM_MCP_TRANSPORT=sse`. It has warned on every start since v3.2.0, and now
+the server refuses to start and says so. stdio and `http` are unchanged.
+
+1. Start the server with `--transport http`, or set `OPENZIM_MCP_TRANSPORT=http`.
+   `--host` and `--port` mean the same as before.
+2. Switch the client to streamable HTTP and change its URL from
+   `http://127.0.0.1:8000/sse` to `http://127.0.0.1:8000/mcp`. The `/sse` and
+   `/messages/` endpoints no longer exist, so a client left on them gets a 404.
+
+`http` can also require a token, which `sse` never could: set
+`OPENZIM_MCP_AUTH_TOKEN`, and the server may then listen beyond loopback. See
+[HTTP & Docker deployment](/openzim-mcp/docs/http-and-docker-deployment/).
+
+### `OPENZIM_MCP_ML__RERANKER__FINAL_TOP_K` is gone
+
+**Who is affected:** nobody's answers. The setting has done nothing since
+v3.5.2, and a leftover value is ignored, so unset it when convenient. To shorten
+`search all files for`, pass a smaller `limit`.
 
 ## v3.4 → v3.5
 
@@ -87,11 +111,7 @@ Full details on [Resources, prompts & subscriptions](/openzim-mcp/docs/resources
 ### Everything else
 
 The server requires MCP Python SDK v2 (`mcp>=2.4.0,<2.5`) — relevant only if
-you embed it as a library rather than running the binary. `sse` transport
-still works but is **deprecated** and will be removed in 4.0.0; move to
-`--transport http`. The client has to move too: `http` serves streamable HTTP
-at `/mcp` and does not serve the SSE endpoints (`/sse`, `/messages/`), so an
-SSE-only client gets a 404 until it is switched to streamable HTTP.
+you embed it as a library rather than running the binary.
 
 ## v1 → v2
 
@@ -106,10 +126,8 @@ rather than moving here, because several pages link straight to that anchor.
 
 ## Deprecations in flight
 
-| Deprecated | Removed in | Replacement |
-|---|---|---|
-| `--transport sse` / `OPENZIM_MCP_TRANSPORT=sse` | 4.0.0 | `--transport http` (streamable HTTP at `/mcp`), with the client switched to streamable HTTP too. It warns on every start |
-| `OPENZIM_MCP_ML__RERANKER__FINAL_TOP_K` | 4.0.0 | None: it no longer has any effect, so unset it. To shorten `search all files for`, pass a smaller `limit`. It warns on every start while set |
+None. A deprecated option is listed here, with its replacement, from the release
+that starts warning about it until the major version that removes it.
 
 ## How to upgrade
 

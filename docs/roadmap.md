@@ -1,6 +1,6 @@
 # openzim-mcp Roadmap
 
-**Open work today:** one item, [#366](https://github.com/cameronrye/openzim-mcp/issues/366), which drops the deprecated `sse` transport in 4.0.0 (see [Deprecations in flight](https://cameronrye.github.io/openzim-mcp/docs/upgrading/#deprecations-in-flight)). It is not a roadmap item; everything below is the closed v2.5 record.
+**Open work today:** none. Everything below is the closed v2.5 record.
 
 **Status: ✅ COMPLETE (closed out 2026-07-29).** Every in-scope v2.5 item has shipped or formally closed; no open work remains on this roadmap. Latest release at roadmap closure: v2.5.3 (2026-07-01); see [CHANGELOG.md](../CHANGELOG.md) for the current release. The shipping history: `#17` archive-type presets a1 in **v2.2.0** (reprobe-validated against the live superuser sotoki v3.0.2 archive); `#16` inbound link-graph sidecar in **v2.3.0**; `#199` dispatch-eval scoping, `#18` `zim_get_section` raw-text, and the `#16` sidecar-v2 follow-ups in **v2.4.0** (PRs #277/#279/#280/#281); the `#17` a2 SE score-prefix trim in **v2.4.4**. The conditional Phase D sub-items (sub-D-3, sub-D-4) **closed by default on 2026-07-19** — no live-evidence trigger fired (see their status entries below). The `zim_get` `compact` default revisit is **explicitly deferred** with no deadline (see below). v2.0.0 GA shipped 2026-05-27; the v2.0.x/v2.1.x line was kept current via beta-sweep fixes plus the v2.1.0 native-libzim reader features.
 

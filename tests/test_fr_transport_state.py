@@ -1084,22 +1084,8 @@ class TestNothingClaimsStreamResumptionWorks:
         ), CORS_ALLOW_HEADERS
 
 
-class TestTheFrameGateCoversStreamableHttpOnly:
-    """fid 107's audit residue — a third transport was left untouched.
-
-    The malformed-frame classification was wired into stdio and streamable
-    HTTP. The deprecated ``sse`` transport is served by
-    ``MCPServer.run(transport="sse")``, which builds and runs its own ASGI
-    app inside the SDK, so no middleware added by ``serve_streamable_http``
-    reaches it. Until mcp 2.4 that meant an unusable request id was accepted
-    with 202 and dropped, the shape fid 107's own repro recorded there; the SDK
-    now refuses it, with a bare 400 that does not say what is wrong.
-
-    Wiring it means reimplementing ``run_sse_async``'s uvicorn and
-    transport-security setup for a transport already deprecated for removal
-    in 4.0.0. The gap is asserted here instead of assumed away — if the
-    gate ever does cover SSE, this test is what says the record is stale.
-    """
+class TestTheFrameGateIsInstalled:
+    """fid 107's audit residue: the gate has to be wired, not just written."""
 
     def test_streamable_http_installs_the_gate(self, tmp_path: Path) -> None:
         from openzim_mcp.http_app import JsonRpcFrameGateMiddleware
@@ -1110,37 +1096,3 @@ class TestTheFrameGateCoversStreamableHttpOnly:
         }
 
         assert JsonRpcFrameGateMiddleware in installed, installed
-
-    def test_the_sse_path_does_not_route_through_the_http_app_builder(self) -> None:
-        """The mechanism behind the gap, pinned at its source.
-
-        ``run``'s sse branch calls ``self.mcp.run(transport="sse")``; every
-        middleware this server adds is added in ``serve_streamable_http``.
-        A reader tracing "is my frame checked?" should find this stated.
-        """
-        import inspect
-
-        from openzim_mcp import http_app
-        from openzim_mcp import server as server_mod
-
-        source = inspect.getsource(server_mod.OpenZimMcpServer.run)
-        sse_branch = source.split('if transport == "sse":', 1)
-        assert len(sse_branch) == 2, "the sse branch moved; re-check the gap"
-        assert "serve_streamable_http" not in sse_branch[1], sse_branch[1][:400]
-
-        gate_wiring = inspect.getsource(http_app.serve_streamable_http)
-        assert "JsonRpcFrameGateMiddleware" in gate_wiring
-
-    def test_the_deprecation_notice_names_the_gap(self) -> None:
-        """An operator choosing SSE should learn this when they choose it,
-        not from a transcript of a client that hung."""
-        import inspect
-
-        from openzim_mcp import server as server_mod
-
-        source = inspect.getsource(server_mod.OpenZimMcpServer.run)
-
-        assert "400 'Could not parse" in source, (
-            "the SSE deprecation notice no longer says what SSE does with a "
-            "malformed frame; test_sdk_seam_audit.py pins what that is"
-        )
