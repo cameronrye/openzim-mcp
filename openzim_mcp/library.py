@@ -43,6 +43,8 @@ _ASKS_WHAT_IT_MEANS = re.compile(
 )
 # A saying can be looked up too, a sentence cannot.
 _MOST_WORDS_IN_A_TERM = 4
+# "World War II" is asked for as "world war 2".
+_NUMERALS = {"ii": "2", "iii": "3"}
 _QUOTES = " \t\"'“”‘’«»„?.!"
 
 # From this score on, an archive is worth asking unseen. A lower one will do
@@ -138,7 +140,14 @@ def _stem(word: str) -> str:
 
 
 def _words(text: str) -> List[str]:
-    return [word for word in re.split(r"[\W_]+", text.casefold()) if word]
+    words = re.split(r"[\W_]+", text.casefold())
+    return [_NUMERALS.get(word, word) for word in words if word]
+
+
+def share_said(query_words: Sequence[str], title: str) -> float:
+    """How much of ``query_words``, from ``subject_words``, a title says."""
+    said = {_stem(word) for word in _words(title)}
+    return sum(word in said for word in query_words) / (len(query_words) or 1)
 
 
 def term_asked(query: str) -> Optional[str]:

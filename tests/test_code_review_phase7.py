@@ -40,13 +40,15 @@ def test_h11_misspelling_rewrite_preserved():
     assert params["query"] == "photosynthesis"  # not the raw "photosythesis"
 
 
-def test_h11_verb_prefixed_search_q_falls_back_to_tail():
+def test_h11_terms_that_begin_with_the_verb_are_a_name():
     handler = _handler()
-    # If extraction failed and left the verb prefix in search_q, fall back to
-    # the verb-stripped tail so the handler never searches "search for ...".
-    params = {"query": "search for biology"}
-    handler._normalize_and_validate_query_params("search for biology", "search", params)
-    assert params["query"] == "biology"
+    # The extractor strips the verb whenever it is one. What is left of
+    # "search and rescue dogs" is all of it.
+    params = {"query": "search and rescue dogs"}
+    handler._normalize_and_validate_query_params(
+        "search and rescue dogs", "search", params
+    )
+    assert params["query"] == "search and rescue dogs"
 
 
 def test_h11_quoted_verb_initial_term_does_not_resurrect_quotes():

@@ -40,6 +40,7 @@ from openzim_mcp.exceptions import (
     OpenZimMcpArchiveError,
     OpenZimMcpValidationError,
 )
+from openzim_mcp.library import share_said, subject_words
 from openzim_mcp.map_questions import fold_name
 from openzim_mcp.meta import attach_meta
 from openzim_mcp.question_words import search_words
@@ -662,6 +663,25 @@ def demote_crawl_artefacts(
     return [r for r, f in zip(rows, flags) if not f] + [
         r for r, f in zip(rows, flags) if f
     ]
+
+
+def lead_with_a_title(rows: List[Dict[str, Any]], query: str) -> List[Dict[str, Any]]:
+    """Put the page whose title says most of ``query`` first, if none of it leads.
+
+    The index takes "renew" and "renewable" for one word, so "how do I renew my
+    passport" led with "Renewable energy". The archive's order stands whenever
+    its first title says anything of what was asked: it knows more than titles.
+    """
+    asked = subject_words(query)
+    if len(asked) < 2 or not rows:
+        return rows
+    titles = [str(row.get("title") or "") for row in rows]
+    said = [share_said(asked, title) for title in titles]
+    if said[0] or max(said) < 0.5:
+        return rows
+    # Of two that say as much, the one that says little else.
+    at = max(range(len(rows)), key=lambda n: (said[n], -len(titles[n].split()), -n))
+    return [rows[at], *rows[:at], *rows[at + 1 :]]
 
 
 def _a_title_holds(archive: Archive, query: str) -> bool:
@@ -1691,6 +1711,8 @@ class _SearchMixin:
         # ``consumed`` and every offset derived from it are untouched. A hub
         # the query asks for ("hepatitis b in spanish") is not demoted, and
         # ``query`` is the string ``search_zim_file_data`` keys this page on.
+        if not offset:
+            results = lead_with_a_title(results, query)
         results = demote_crawl_artefacts(results, query=query)
 
         returned_count = len(results)

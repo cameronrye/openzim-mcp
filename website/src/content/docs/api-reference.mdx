@@ -236,19 +236,15 @@ it looks — the traps are called out below the table.
 - **"related" is overloaded.** "links in X" gives outbound links from the
   body; "articles related to X" gives link-graph neighbours. "related to X"
   alone lands on the latter.
-- **The binary verb must sit next to the noun.** "get image Logo.png" works;
-  "get **the** image Logo.png" does not — the article breaks the pattern and
-  the query falls through to full-text search. That adjacency rule is not
-  special to binary: a determiner or quantifier between verb and noun drops
-  most patterns to a literal search at confidence 0.50. "list **all** zim
-  files", "list **the** namespaces", "walk **the** namespace A", "browse
-  **the** A namespace" and "show homepage" (one word) all search for their own
-  wording.
-- **Two patterns outrank the one you meant.** Browsing scores 0.85 and article
-  fetch 0.80, so "show article Evolution" becomes a namespace browse, discards
-  the title, and answers **Missing or Invalid Namespace**. Separately, the bare
-  word "contents" is a table-of-contents trigger, so "show contents of
-  namespace C" becomes a TOC lookup for an article called "namespace c".
+- **The binary verb must sit next to the noun.** "get pdf I/doc.pdf" works;
+  "get **the** pdf I/doc.pdf" does not — the article breaks the pattern and
+  the query falls through to full-text search. The requests about the archive
+  itself are more lenient: "list **all the** zim files", "list **the**
+  namespaces" and "browse **the** A namespace" work.
+- **A topic can look like a command.** "binary search tree", "search engine
+  optimization" and "section 8 housing" are read as topics. When a page is called
+  exactly what you typed, such as "Brief Encounter", you get that page and not a
+  summary of "encounter".
 - **Only two phrasings read an archive name out of the query**: `metadata for
   <file>.zim` and `search <name> for <terms>` (a unique basename prefix, three
   characters minimum, and the name must come *before* `for`). Every other form
