@@ -41,6 +41,7 @@ from .exceptions import (
 )
 from .image_content import as_picture
 from .intent_parser import IntentParser, _strip_quote_pair, safe_regex_sub
+from .library import term_asked
 from .library_routing import Choice, _LibraryRoutingMixin, ask_for_the_term, ask_instead
 from .linkgraph.reader import LinkGraphUnavailable
 from .meta import build_meta, format_footer, remeasure
@@ -419,6 +420,23 @@ class SimpleToolsHandler(
             return False
         # The suite's mock operations answer every method with a mock.
         return isinstance(found, list) and bool(found)
+
+    def _title_that_asks(
+        self, query: str, params: Any, zim_file_path: Optional[str]
+    ) -> Optional[str]:
+        """The page that has a question about a meaning for its title.
+
+        "What is the meaning of life" is for "Meaning of life" where there is
+        such a page, and otherwise for "life" in a dictionary.
+        """
+        if not term_asked(query) or not isinstance(params, dict):
+            return None
+        topic = str(params.get("topic") or "")
+        names = [query, topic, re.sub(r"^the\s+", "", topic, flags=re.IGNORECASE)]
+        for name in dict.fromkeys(names):
+            if self._names_a_page(name, zim_file_path):
+                return name.strip(" ?.!")
+        return None
 
     def _run_query_rewrite_probes(
         self, query: str, zim_file_path: Optional[str]
@@ -877,7 +895,12 @@ class SimpleToolsHandler(
             ):
                 intent, confidence = "tell_me_about", 0.85
                 params = {"topic": query}
-            ask_for_the_term(query, intent, params)
+            title = self._title_that_asks(query, params, zim_file_path)
+            if title:
+                intent, confidence = "tell_me_about", 0.85
+                params = {"topic": title}
+            else:
+                ask_for_the_term(query, intent, params)
             # Normalize the freshly-parsed params (pre-rewrite stash +
             # defence-in-depth politeness strip) and validate the
             # extracted topic / search tail. Mutates ``params`` in place

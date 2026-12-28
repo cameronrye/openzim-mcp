@@ -162,8 +162,9 @@ class _LibraryRoutingMixin:
             return None
         words = self._recase_from_original(str(asked), query)
         spaced = words.replace("_", " ")
-        if spaced != words:
+        if spaced != words or term_asked(words):
             # An answer names a page by its path, and that is what comes back.
+            # And "meaning of life" is only left whole when a page is called so.
             fits = self.zim_operations.archives_with(words)
             if fits:
                 return _first(fits, archives)
