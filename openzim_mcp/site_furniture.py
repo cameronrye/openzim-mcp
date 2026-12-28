@@ -1,110 +1,128 @@
-"""Leave out the parts of a copied website that are not the page.
+"""Leave out what a copied website shows before the page itself.
 
-A cookie notice, the menu of the site or a search box that opens on a click is
-on every page, and read before the first word of it. Most sites mark where the
-content is, and ``select_main_content`` reads only that. This is for those that
-do not, and for the little that others put inside.
+A cookie notice or the menu of the site is on every page, and read before the
+first word of it. Most sites mark where the content is, and
+``select_main_content`` reads only that. This is for those that do not, and for
+the little that others put inside.
 
-It goes by what the parts are marked as, never by the site, and leaves a page
-alone when that would take most of it.
+Leaving a menu in is a nuisance, losing text is a defect. So a part only goes
+when it is marked as furniture, looks like it, and comes before the content has
+begun, and a page of which little else is left keeps its menus.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Iterable, Iterator, List, Set, cast
+from itertools import islice
+from typing import Iterable, List, NamedTuple, Optional, Set
 
-from bs4.element import Tag
+from bs4.element import NavigableString, PageElement, Tag
 
-_HEADINGS = ("h1", "h2", "h3")
+from .defaults import UNWANTED_HTML_SELECTORS
+
+_TITLES = frozenset({"h1", "h2", "h3"})
+_HEADINGS = _TITLES | {"h4", "h5", "h6"}
 _BLOCKS = frozenset({"div", "nav", "ol", "p", "section", "ul"})
-_PAGE = frozenset({"[document]", "article", "body", "html", "main"})
+_UNSEEN = frozenset({"head", "noscript", "script", "style", "template", "title"})
+_PRESSED = frozenset({"a", "button", "select"})
+# A header in one of these is that of a part of the page.
+_PARTS_OF_A_PAGE = frozenset({"article", "aside", "li", "main", "section", "td"})
 
-_DIALOG_ROLES = frozenset({"alertdialog", "dialog"})
-_COOKIES = re.compile(r"cookie|onetrust")
-# "cookie-recipe" and "consent-form" are none of these.
-_NOTICE = re.compile(
-    r"alert|banner|compliance|consent|dialog|disclaimer|law|message|modal|notice"
-    r"|overlay|popup|preference|setting|warning"
+_DIALOGS = frozenset({"alertdialog", "dialog"})
+_NO_TEXT_FIELDS = frozenset(
+    {"button", "checkbox", "hidden", "image", "radio", "reset", "submit"}
 )
-# Where a place is on Wikivoyage. That is a fact about it.
-_FACTS = "geocrumbs"
+# One name has to say both, as in "cookies-banner" or "CookieConsent".
+_COOKIES = re.compile(r"cookie|onetrust")
+_NOTICE = re.compile(r"banner|compliance|consent|dialog|modal|notice|overlay|popup")
 
+# Once more text than this has come, or a title, the content has begun.
+_MOST_BEFORE = 60
 _LONGEST_NOTICE = 5_000
 _LONGEST_TRAIL = 300
-_MOST_SKIP_LINKS = 5
-# A page of which less than this is left, and less than a quarter, was a menu.
+_LONGEST_LABEL = 100
+# With less text than this left, what goes may have been the point of the page.
 _ENOUGH = 500
+# No site has as many, and a hostile page could have any number.
+_MOST_LOOKED_AT = 50
+_MOST_PARTS = 5_000
+
+
+class _Inside(NamedTuple):
+    """What there is in an element."""
+
+    tags: List[Tag]
+    names: Set[str]
+    text: int
+    # How much of the text can be pressed.
+    linked: int
 
 
 def strip_site_furniture(root: Tag, *, whole_page: bool) -> None:
-    """Remove cookie notices, pop-ups, trails and menus from ``root`` in place.
+    """Remove the furniture from ``root`` in place.
 
-    ``whole_page`` says that the site did not mark its content, so the menus and
-    the header of the site are in there too.
+    ``whole_page`` says that the site did not mark its content, so the menus,
+    the header and the pop-ups of the site are in there too.
     """
-    doomed = _outermost(_furniture(root, whole_page))
-    if not doomed:
+    notices: List[Tag] = []
+    menus: List[Tag] = []
+    _look_at_the_top(root, whole_page, notices, menus)
+    if whole_page:
+        menus += _forms_in_dialogs(root)
+    if menus and _shown(root, notices + menus) < _ENOUGH:
+        menus = []
+    if notices and not menus and not _shown(root, notices):
         return
-    total = _length(root)
-    left = total - sum(_length(node) for node in doomed)
-    if left < _ENOUGH and left * 4 < total:
-        return
-    for node in doomed:
+    for node in notices + menus:
         node.decompose()
 
 
-def _furniture(root: Tag, whole_page: bool) -> Iterator[Tag]:
-    tags = root.find_all(True)
-    # Asked of each tag in turn, a page of nested ones would take ages.
-    titled = _holders(tag for tag in tags if tag.name == "h1")
-    headed = _holders(tag for tag in tags if tag.name in _HEADINGS)
-    pressable = _holders(tag for tag in tags if _is_button(tag))
-    trails: Dict[int, Tag] = {}
-    found: Set[int] = set()
-    for tag in tags:
-        if id(tag.parent) in found:
-            # It goes with the one around it.
-            found.add(id(tag))
+def _look_at_the_top(
+    root: Tag, whole_page: bool, notices: List[Tag], menus: List[Tag]
+) -> None:
+    """Collect the furniture up to where the content begins."""
+    said = looked_at = 0
+    node = _next(root, root)
+    while node is not None and said <= _MOST_BEFORE:
+        if not isinstance(node, Tag):
+            # Comments and the like are of other types.
+            if type(node) is NavigableString:
+                said += len(node.strip())
+            node = _next(node, root)
             continue
-        names = _names(tag)
-        if (
-            _is_closed_dialog(tag)
-            or (id(tag) in pressable and _is_cookie_notice(tag, names))
-            or _is_unseen_link(tag)
-            or (id(tag) not in headed and _is_site_header(tag, whole_page))
-            or (whole_page and id(tag) not in titled and _is_menu(tag))
-        ):
-            found.add(id(tag))
-            yield tag
-        elif "breadcrumb" in names and _FACTS not in names:
-            block = _block(tag)
-            if block is not None:
-                trails[id(block)] = block
-    yield from (block for block in trails.values() if _is_short(block, _LONGEST_TRAIL))
-    if whole_page:
-        yield from _skip_links(root)
+        if node.name in _TITLES:
+            return
+        if node.name in _UNSEEN:
+            node = _after(node, root)
+            continue
+        kept = notices if _may_be_a_notice(node) else menus
+        candidate = kept is notices or _may_be_a_menu(node, whole_page)
+        looked_at += candidate
+        if looked_at > _MOST_LOOKED_AT:
+            return
+        found = _furniture(node) if candidate else None
+        if found is None:
+            node = _next(node, root)
+        else:
+            kept.append(found)
+            node = _after(found, root)
 
 
-def _holders(tags: Iterable[Tag]) -> Set[int]:
-    """Every element that has one of ``tags`` inside, by its identity."""
-    holders: Set[int] = set()
-    for tag in tags:
-        for parent in tag.parents:
-            if id(parent) in holders:
-                break
-            holders.add(id(parent))
-    return holders
+def _next(node: PageElement, root: Tag) -> Optional[PageElement]:
+    """What comes after ``node`` in the page, which may be inside it."""
+    if isinstance(node, Tag) and node.contents:
+        return node.contents[0]
+    return _after(node, root)
 
 
-def _outermost(found: Iterable[Tag]) -> List[Tag]:
-    nodes = list({id(node): node for node in found}.values())
-    known = {id(node) for node in nodes}
-    return [
-        node
-        for node in nodes
-        if not any(id(parent) in known for parent in node.parents)
-    ]
+def _after(node: PageElement, root: Tag) -> Optional[PageElement]:
+    """What comes after all of ``node``."""
+    at: Optional[PageElement] = node
+    while at is not None and at is not root:
+        if at.next_sibling is not None:
+            return at.next_sibling
+        at = at.parent
+    return None
 
 
 def _attribute(tag: Tag, name: str) -> str:
@@ -112,96 +130,141 @@ def _attribute(tag: Tag, name: str) -> str:
     return " ".join(value) if isinstance(value, list) else str(value or "")
 
 
-def _names(tag: Tag) -> str:
-    """Everything that says what a tag is for."""
-    if not tag.attrs:
-        return ""
-    keys = ("id", "class", "aria-label", "itemtype")
-    return " ".join(_attribute(tag, key) for key in keys).lower()
+def _names(tag: Tag) -> List[str]:
+    return f"{_attribute(tag, 'id')} {_attribute(tag, 'class')}".lower().split()
 
 
-def _length(node: Tag) -> int:
-    """How much of ``node`` is text."""
-    return sum(map(len, node.stripped_strings))
+def _is_for_cookies(tag: Tag) -> bool:
+    return any(_COOKIES.search(n) and _NOTICE.search(n) for n in _names(tag))
 
 
-def _is_short(node: Tag, most: int) -> bool:
-    """Whether ``node`` has no more text than that, without reading all of it."""
-    length = 0
-    for text in node.stripped_strings:
-        length += len(text)
-        if length > most:
-            return False
-    return True
+def _is_for_a_trail(tag: Tag) -> bool:
+    return (
+        any(name.startswith("breadcrumb") for name in _names(tag))
+        or _attribute(tag, "aria-label").lower() in ("breadcrumb", "breadcrumbs")
+        or _attribute(tag, "itemtype").endswith("BreadcrumbList")
+    )
+
+
+def _is_unseen_link(tag: Tag) -> bool:
+    """A link hidden from readers, which only a crawler would follow."""
+    return tag.name == "a" and _attribute(tag, "aria-hidden") == "true"
+
+
+def _may_be_a_notice(tag: Tag) -> bool:
+    return _is_unseen_link(tag) or _is_for_cookies(tag) or _is_for_a_trail(tag)
+
+
+def _may_be_a_menu(tag: Tag, whole_page: bool) -> bool:
+    role = _attribute(tag, "role").lower()
+    if role == "banner":
+        return True
+    return whole_page and (tag.name in ("header", "nav") or role == "navigation")
+
+
+def _furniture(tag: Tag) -> Optional[Tag]:
+    """What to remove for ``tag``, if it is what it is marked as."""
+    if _is_unseen_link(tag):
+        # An empty one with a name is a place to link to.
+        return None if tag.contents or tag.has_attr("id") else tag
+    inside = _inside(tag)
+    if inside is None:
+        return None
+    if _is_for_cookies(tag):
+        pressed = any(_is_button(t) for t in inside.tags)
+        return tag if pressed and inside.text <= _LONGEST_NOTICE else None
+    if _is_for_a_trail(tag):
+        return _trail(tag, inside)
+    if inside.linked * 2 < inside.text or not inside.text:
+        return None
+    if tag.name == "nav" or _attribute(tag, "role").lower() == "navigation":
+        return None if "h1" in inside.names else tag
+    if inside.names & _TITLES:
+        return None
+    if _attribute(tag, "role").lower() == "banner":
+        return tag
+    return None if any(p.name in _PARTS_OF_A_PAGE for p in tag.parents) else tag
+
+
+def _trail(tag: Tag, inside: _Inside) -> Optional[Tag]:
+    """``tag`` if it is a trail of links, or the block it separates links in."""
+    found: Optional[Tag] = tag
+    said = tag.get_text(strip=True)
+    if said and not any(c.isalnum() for c in said):
+        found = tag.find_parent(_BLOCKS)
+        around = _inside(found) if found else None
+        if around is None or around.text - around.linked > _LONGEST_LABEL:
+            return None
+        inside = around
+    is_one = "a" in inside.names and not inside.names & _HEADINGS
+    return found if is_one and inside.text <= _LONGEST_TRAIL else None
 
 
 def _is_button(tag: Tag) -> bool:
     return tag.name in ("button", "input") or _attribute(tag, "role") == "button"
 
 
-def _is_closed_dialog(tag: Tag) -> bool:
-    if tag.name == "dialog":
-        return "open" not in tag.attrs
-    role = _attribute(tag, "role").lower()
-    return role in _DIALOG_ROLES or _attribute(tag, "aria-modal") == "true"
+def _is_text_field(tag: Tag) -> bool:
+    if tag.name == "input":
+        return _attribute(tag, "type").lower() not in _NO_TEXT_FIELDS
+    return tag.name in ("select", "textarea")
 
 
-def _is_cookie_notice(tag: Tag, names: str) -> bool:
-    """A block named for one, when it has something to press."""
-    if tag.name in _PAGE or not _COOKIES.search(names) or not _NOTICE.search(names):
-        return False
-    return _is_short(tag, _LONGEST_NOTICE)
+def _forms_in_dialogs(root: Tag) -> List[Tag]:
+    """Pop-ups to search or to write to the site. Others may hold content."""
+    closed = [
+        tag
+        for tag in root.find_all(True)
+        if (tag.name == "dialog" and not tag.has_attr("open"))
+        or _attribute(tag, "role").lower() in _DIALOGS
+        or _attribute(tag, "aria-modal") == "true"
+    ]
+    found = []
+    for tag in closed[:_MOST_LOOKED_AT]:
+        inside = _inside(tag)
+        if (
+            inside
+            and inside.text <= _LONGEST_NOTICE
+            and any(_is_text_field(t) for t in inside.tags)
+        ):
+            found.append(tag)
+    return found
 
 
-def _is_menu(tag: Tag) -> bool:
-    """A menu, unless it has the title of the page."""
-    return tag.name == "nav" or _attribute(tag, "role").lower() == "navigation"
-
-
-def _is_site_header(tag: Tag, whole_page: bool) -> bool:
-    """The header of the site. That of a page or a post has a heading."""
-    return _attribute(tag, "role").lower() == "banner" or (
-        whole_page and tag.name == "header"
+def _inside(tag: Tag) -> Optional[_Inside]:
+    """What there is in ``tag``, or nothing when that is too much for furniture."""
+    parts = list(islice(tag.descendants, _MOST_PARTS + 1))
+    if len(parts) > _MOST_PARTS:
+        return None
+    tags = [part for part in parts if isinstance(part, Tag)]
+    linked = _with_descendants(parts, (t for t in tags if t.name in _PRESSED))
+    texts = [part for part in parts if type(part) is NavigableString]
+    return _Inside(
+        tags,
+        {part.name for part in tags},
+        sum(len(text.strip()) for text in texts),
+        sum(len(text.strip()) for text in texts if id(text) in linked),
     )
 
 
-def _is_unseen_link(tag: Tag) -> bool:
-    """An empty link hidden from readers, which only a crawler would follow."""
-    return (
-        tag.name == "a"
-        and _attribute(tag, "aria-hidden") == "true"
-        and tag.find(True) is None
-        and _is_short(tag, 0)
+def _with_descendants(
+    parts: Iterable[PageElement], chosen: Iterable[PageElement]
+) -> Set[int]:
+    """The identities of ``chosen`` and of all inside them. ``parts`` in order."""
+    found = {id(part) for part in chosen}
+    for part in parts:
+        if id(part.parent) in found:
+            found.add(id(part))
+    return found
+
+
+def _shown(root: Tag, without: Iterable[Tag]) -> int:
+    """How much text a reader would see ``without`` those."""
+    parts = list(root.descendants)
+    unseen = root.select(", ".join([*UNWANTED_HTML_SELECTORS, *sorted(_UNSEEN)]))
+    gone = _with_descendants(parts, [*unseen, *without])
+    return sum(
+        len(part.strip())
+        for part in parts
+        if type(part) is NavigableString and id(part) not in gone
     )
-
-
-def _block(tag: Tag) -> Tag | None:
-    """The block that ``tag``, a trail of links or an item of one, stands in."""
-    node: Any = tag
-    while node.name not in _BLOCKS:
-        node = node.parent
-        if node is None or node.name in _PAGE:
-            return None
-    return cast(Tag, node)
-
-
-def _skip_links(root: Tag) -> Iterator[Tag]:
-    """Links at the very top that lead past the menus of the same page."""
-    seen: Set[int] = set()
-    half = 0
-    for text in root.find_all(string=lambda text: bool(text and text.strip())):
-        link = text.find_parent("a")
-        target = _attribute(link, "href") if link else ""
-        if link is None or not target.startswith("#") or id(link) in seen:
-            return
-        if len(seen) == _MOST_SKIP_LINKS:
-            return
-        seen.add(id(link))
-        half = half or _length(root) // 2
-        there = root.find(id=target[1:])
-        if not isinstance(there, Tag) or _length(there) < half:
-            return
-        beside = link.parent
-        if beside and beside.name not in _PAGE and _length(beside) > _length(link):
-            return
-        yield link
