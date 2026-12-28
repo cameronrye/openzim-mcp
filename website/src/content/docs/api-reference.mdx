@@ -360,7 +360,6 @@ zim_search(
     content_type: Optional[str] = None,
     limit: Optional[int] = None,
     offset: int = 0,
-    cursor: Optional[str] = None,
 ) -> Any
 ```
 
@@ -372,7 +371,7 @@ zim_search(
 | `cross_file` | When `True`, queries every allowed ZIM file. The `SearchAllResponse` carries one row per file in `results`; each row's `result` is that file's `SearchResponse` |
 | `namespace`, `content_type` | Optional filters, `mode="fulltext"` only. `title` and `suggest` have no filter step and **reject** either one with an `invalid_combination` envelope rather than answering unfiltered |
 | `limit` | 1–1000 for plain single-archive `fulltext`; 1–100 when `namespace`/`content_type` filters are set; 1–50 for `cross_file=True` and for `title`/`suggest` |
-| `cursor` | Accepted for surface uniformity but **rejected** when non-empty (`invalid_combination` envelope) — paginate single-archive fulltext with `offset` instead |
+| `offset` | Pages single-archive `fulltext`. Every other form returns one page and **rejects** a non-zero value (`invalid_combination`) |
 
 **Returns:** mode-shaped response — `SearchResponse` / `SearchAllResponse` / `SearchWithFiltersResponse` / `FindEntryResponse` / `SearchSuggestionsResponse` — or `ToolErrorPayload` on validation failure. Every `next_cursor` in these responses is nulled; page with `offset`.
 
@@ -401,7 +400,6 @@ zim_get(
     max_content_length: Optional[int] = None,
     content_offset: int = 0,
     compact: bool = False,
-    compact_budget: Optional[Union[str, int]] = None,
 ) -> Any
 ```
 
@@ -424,7 +422,6 @@ The four branches are **mutually exclusive**. Setting more than one (e.g. `entry
 | `max_content_length` | Per-entry char cap, min 1 (the `OPENZIM_MCP_CONTENT__MAX_CONTENT_LENGTH` config field has its own ≥ 100 floor) |
 | `content_offset` | Page through long articles without re-fetching the prefix. Honored on a single-entry `view="full"` call only — batch, binary, main-page and the non-`"full"` views have no second page, so a non-zero value there is **rejected** with `operation="invalid_path_combination"` rather than dropped |
 | `compact` | Compact-mode prose (default `False` — preserves legacy byte-identical behavior; a default flip was considered and explicitly deferred for lack of adoption telemetry) |
-| `compact_budget` | **Inert on this tool.** It is declared in the signature but never forwarded, so it does not cap the response. Only `zim_query` honors it |
 
 **Smart retrieval:** if direct path access fails, single-entry mode falls back through a five-step ladder (see [Smart retrieval](/openzim-mcp/docs/smart-retrieval/)); resolved paths are cached. When fallback resolves to a different path, the response carries a `requested_path` key alongside `path`.
 
@@ -442,7 +439,6 @@ zim_get_section(
     max_chars: Optional[int] = None,
     include_subsections: bool = True,
     compact: bool = True,
-    compact_budget: Optional[Union[str, int]] = None,
 ) -> Any
 ```
 
@@ -452,7 +448,6 @@ zim_get_section(
 | `max_chars` | Per-section char cap |
 | `include_subsections` | Default `True` — nested subsections are returned with the named section. Set `False` for just the section's own body |
 | `compact` | Default `True` (compact rendering — `[Table N: …]` placeholders instead of full tables). Since v2.4.0, `compact=False` returns the true raw section body with full tables |
-| `compact_budget` | **Inert on this tool** — declared but never forwarded. Only `zim_query` honors it |
 
 **Returns:** `{entry_path, title, section_id, section_title, level, parent_id, content_markdown, char_count, word_count, truncated, _meta}` — the section body plus its heading metadata, with a `narrow_widened_to_first_child` flag added when `include_subsections=False` had to widen into the first child. There are no next/previous-section keys; walk the outline from `zim_get(view="toc")` instead.
 
@@ -745,10 +740,9 @@ A `next_cursor` is an opaque resume handle. "Opaque" is the contract — do not 
 properties govern whether a call using one will work.
 
 **Who issues and who accepts them.** Three tools emit a cursor: `zim_browse` (both modes),
-`zim_links` with `direction="outbound"` or `"inbound"`, and `zim_query` for its browse and walk intents. Four
-accept one: those three plus `zim_search`, which accepts the *parameter* and rejects every
-non-empty value with `invalid_combination` — it never emits one either, and nulls any the data
-layer mints. Paginate search with `offset`.
+`zim_links` with `direction="outbound"` or `"inbound"`, and `zim_query` for its browse and walk intents. The
+same three accept one. `zim_search` does neither: its `next_cursor` is always `null`, so paginate
+search with `offset`.
 
 **A cursor is bound to a tool, an archive and a context.** It carries the issuing tool's name, a
 hash of the archive's *validated path* (not its contents, so two identical copies at different
@@ -776,7 +770,6 @@ a `cursor_decode` envelope. The advanced tools have no length check.
 | `cursor_mismatch` | Issued by a different tool. Advanced surface only | Drop it; a cursor is not portable across operations |
 | `cursor_context_mismatch` | Right tool, different target — another namespace, entry, link kind, or `include_assets` setting | Drop it and start over for the new target; a cursor cannot be retargeted |
 | `cursor_unsupported` | `zim_links(direction="related")`, which returns one ranked set and does not paginate | Omit `cursor` entirely |
-| `invalid_combination` | Any non-empty cursor on `zim_search` | Use `offset` — single-archive `mode="fulltext"` only |
 
 **"Drop the cursor and pass `offset`" is the usual recovery, but it does not work everywhere.**
 `zim_search` accepts `offset` only for single-archive `mode="fulltext"`; `title`, `suggest` and

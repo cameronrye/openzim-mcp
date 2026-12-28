@@ -1843,10 +1843,6 @@ def test_documented_cursor_failures_are_the_ones_produced() -> None:
             direction="related",
             cursor=cursor,
         ).get("operation"),
-        # the tool that refuses every cursor
-        call("zim_search", zim_file_path=archive, query="climate", cursor=cursor).get(
-            "operation"
-        ),
         # garbage
         call(
             "zim_browse",

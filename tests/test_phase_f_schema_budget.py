@@ -99,9 +99,9 @@ TOTAL_CAP = 25 * 1024
 # names; those bytes went back to the reserve.
 ALLOCATION = {
     "zim_query": 5_550,  # 6,514B
-    "zim_search": 3_620,  # 3,991B
-    "zim_get": 3_650,  # 3,849B
-    "zim_get_section": 1_840,  # 2,013B
+    "zim_search": 3_620,  # 3,879B
+    "zim_get": 3_650,  # 3,656B
+    "zim_get_section": 1_840,  # 1,785B
     "zim_browse": 2_080,  # 2,228B
     "zim_metadata": 1_310,  # 1,378B
     "zim_links": 2_700,  # 3,048B

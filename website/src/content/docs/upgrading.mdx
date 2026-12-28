@@ -7,6 +7,24 @@ sidebar_order: 6
 
 Newest first. Most sections concern crossing a major boundary; v3.5 gets its own because it makes existing link-graph sidecars unusable. A minor release can still change behaviour without breaking a call — v3.1.0 stopped the reranker downloading its own model and moved caller-error logs from ERROR to WARNING — so read the `Upgrade notes` block of any release you move to.
 
+## v3 → v4
+
+### Three tool arguments that did nothing are gone
+
+**Who is affected:** scripts and saved prompts that send these arguments in
+advanced mode. Clients read the tool list when they connect, so a model picks
+the change up by itself. Answers do not change.
+
+| Tool | Removed | Use instead |
+|---|---|---|
+| `zim_search` | `cursor`, which was always refused | `offset` |
+| `zim_get` | `compact_budget`, which was ignored | `max_content_length` |
+| `zim_get_section` | `compact_budget`, which was ignored | `max_chars` |
+
+Sending one now, even as `null`, returns an `unknown_argument` error that names
+the replacement. `compact_budget` still works on `zim_query`, and `cursor` on
+`zim_query`, `zim_browse` and `zim_links`.
+
 ## v3.4 → v3.5
 
 ### Link-graph sidecars must be rebuilt again

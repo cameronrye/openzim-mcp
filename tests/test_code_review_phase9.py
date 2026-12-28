@@ -92,21 +92,10 @@ def _patch_ops(monkeypatch, **returns):
     return ops
 
 
-# H14 — a provided cursor is rejected (never silently looped)
-@pytest.mark.asyncio
-async def test_h14_cursor_rejected(search_server, monkeypatch):
-    _patch_ops(monkeypatch)
-    register_zim_search(search_server)
-    fn, _ = search_server._tools_store["zim_search"]
-    result = await fn(query="x", mode="fulltext", cursor="some-cursor-handle")
-    assert result["operation"] == "invalid_combination"
-    assert "cursor" in result["message"].lower()
-
-
 # H14 residue — zim_search must not advertise a followable next_cursor.
 # The shared data layer (search_zim_file_data / search_with_filters_data)
 # emits a real ``next_cursor`` handle when results exceed offset+limit, but
-# zim_search REJECTS a returned cursor (see test_h14_cursor_rejected). Surface
+# zim_search has no ``cursor`` argument to take one back. Surface
 # ``next_cursor=None`` so a client never reads a handle it would only get
 # rejected for. Driven end-to-end against the real climate-change ZIM so the
 # data layer genuinely produces a non-None cursor (a mock can't prove the
@@ -192,7 +181,7 @@ async def test_h14_residue_cross_file_nested_cursor_nulled(climate_zim):
 
     search_all_data nests each archive's SearchResponse under
     ``results[].result`` — those carry a real next_cursor when a per-archive
-    page is unexhausted. zim_search rejects every cursor, so none may survive.
+    page is unexhausted. zim_search takes no cursor, so none may survive.
     """
     srv = _build_search_server_for_zim(climate_zim)
     register_zim_search(srv)

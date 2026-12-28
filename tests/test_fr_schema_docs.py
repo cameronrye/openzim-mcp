@@ -435,12 +435,3 @@ class TestZimQueryMenuIsTheWholeSurface:
 # future internal-only intent, so declining to advertise one is a decision
 # recorded here rather than an omission nothing notices.
 _UNADVERTISED: frozenset[str] = frozenset()
-
-
-class TestCompactBudgetNamesTheToolThatHonoursIt:
-    def test_zim_get_section_says_which_tool_honours_compact_budget(self) -> None:
-        description = _wire_description("zim_get_section")
-        assert "compact_budget" in description
-        inert = description.split("compact_budget", 1)[1][:200]
-        assert "Inert" in inert, inert
-        assert "zim_query" in inert, inert

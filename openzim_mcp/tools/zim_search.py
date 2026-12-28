@@ -100,7 +100,6 @@ def register(server: "OpenZimMcpServer") -> None:
         content_type: OptionalText = None,
         limit: Optional[int] = None,
         offset: int = 0,
-        cursor: OptionalText = None,
     ) -> Any:
         # Return type is intentionally Any: the dispatch returns one of
         # SearchResponse / SearchAllResponse / SearchWithFiltersResponse /
@@ -185,21 +184,6 @@ def register(server: "OpenZimMcpServer") -> None:
                 return tool_error(
                     operation="invalid_offset",
                     message=(f"`offset` must be non-negative (provided: {offset})."),
-                )
-            # H14: ``cursor`` was accepted and documented as overriding
-            # ``offset``, but no mode ever decoded it — a client following the
-            # documented ``next_cursor`` loop silently got page 1 forever.
-            # Until cursor pagination is wired for this tool, reject a provided
-            # cursor with a clear pointer to ``offset`` instead of looping.
-            # (zim_browse / zim_links DO honor their cursors.)
-            if cursor is not None and str(cursor).strip():
-                return tool_error(
-                    operation="invalid_combination",
-                    message=(
-                        "`cursor` pagination is not supported by zim_search. "
-                        "Paginate single-archive `mode='fulltext'` results with "
-                        "`offset` instead."
-                    ),
                 )
             # M28: only single-archive fulltext honors ``offset`` — the suggest,
             # title, and cross-file fulltext data calls have no offset parameter
@@ -301,7 +285,6 @@ def register(server: "OpenZimMcpServer") -> None:
                 cross_file=cross_file,
                 limit=limit,
                 offset=offset,
-                cursor=cursor,
             )
 
         except Exception as e:  # noqa: BLE001 — broad catch matches b13 envelope
@@ -641,10 +624,9 @@ def _strip_next_cursor(payload: Any) -> Any:
     H14 residue: ``search_zim_file_data`` / ``search_with_filters_data`` encode
     a real ``next_cursor`` handle (tool="search_zim_file" / "search_with_filters")
     whenever a page is unexhausted, and ``search_all_data`` nests one per archive
-    under ``results[].result.next_cursor``. zim_search has no cursor pagination —
-    it *rejects* a caller-provided ``cursor`` (see the ``invalid_combination``
-    guard above) and pages via ``offset`` — so returning any data-layer cursor
-    verbatim would advertise a handle the tool then refuses. Blank them all.
+    under ``results[].result.next_cursor``. zim_search has no ``cursor``
+    argument and pages via ``offset`` — so returning any data-layer cursor
+    verbatim would advertise a handle the tool cannot take. Blank them all.
 
     COPY-ON-WRITE: the data layer hands out cache-by-reference dicts (``cache.get``
     returns the stored object), shared with the zim_query path which DOES surface
@@ -681,8 +663,7 @@ def _annotate_cross_file_paging(payload: Any) -> Any:
 
     v3.3.1 field report (fid 66): a fan-out block would announce
     ``done: false`` with 829 further hits and a ``next_cursor`` this tool
-    had just blanked, while ``offset`` and ``cursor`` are both rejected for
-    ``cross_file=True``. Every advertised continuation was refused and
+    had just blanked, while ``offset`` is rejected for ``cross_file=True``. Every advertised continuation was refused and
     nothing said what to do instead. The route exists — re-run pinned to
     that archive, where ``offset`` does page — so say so, per archive that
     actually has more.
@@ -701,9 +682,9 @@ def _annotate_cross_file_paging(payload: Any) -> Any:
         return payload
     meta = dict(payload.get("_meta") or {})
     meta["hint"] = (
-        "Cross-archive pages are not resumable: `offset` and `cursor` are "
-        "rejected for `cross_file=True`. To page an archive that has more "
-        "hits, re-run pinned to it — "
+        "Cross-archive pages are not resumable: `offset` is rejected for "
+        "`cross_file=True`. To page an archive that has more hits, re-run "
+        "pinned to it — "
         + ", ".join(f"`zim_file_path={p}`" for p in unfinished[:3])
         + " — with `offset`."
     )
@@ -834,7 +815,6 @@ async def _handle_title_mode(
     cross_file: bool,
     limit: Optional[int],
     offset: int,
-    cursor: Optional[str],
 ) -> Any:
     """Title-mode dispatch with conditional preprocessing + promotion.
 

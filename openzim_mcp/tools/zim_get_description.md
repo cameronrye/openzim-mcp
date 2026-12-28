@@ -44,8 +44,6 @@ PARAMETERS:
                        `pass content_offset=N` hint. Single-entry only.
   compact              Default **False**. Set True for small-LLM
                        compaction. (`zim_query` defaults it True.)
-  compact_budget       Inert here — never forwarded. Only `zim_query`
-                       honors it.
 
 RESPONSE:
   Branch-dependent dict — EntryResponse / BatchEntryResponse /

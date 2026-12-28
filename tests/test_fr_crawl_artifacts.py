@@ -291,7 +291,6 @@ def test_the_title_response_edge_is_wired(tmp_path, monkeypatch):
             cross_file=False,
             limit=5,
             offset=0,
-            cursor=None,
         )
     )
 
@@ -334,7 +333,6 @@ def test_the_cross_archive_title_branch_is_wired(tmp_path):
             cross_file=True,
             limit=5,
             offset=0,
-            cursor=None,
         )
     )
 
@@ -478,7 +476,6 @@ def test_the_title_edge_leaves_the_cached_page_alone(tmp_path):
             cross_file=False,
             limit=3,
             offset=0,
-            cursor=None,
         )
     )
 

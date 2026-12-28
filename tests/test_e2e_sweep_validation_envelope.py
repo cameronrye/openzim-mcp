@@ -119,9 +119,9 @@ async def test_union_typed_argument_reports_the_wire_name(tmp_path: Path) -> Non
     (tmp_path / "a.zim").write_bytes(b"ZIM\x04")
     async with advanced_session(tmp_path) as session:
         result = await session.call_tool(
-            "zim_get",
+            "zim_query",
             {
-                "entry_path": "A/Anything",
+                "query": "tea",
                 "zim_file_path": str(tmp_path / "a.zim"),
                 "compact_budget": ["a", "b"],
             },
