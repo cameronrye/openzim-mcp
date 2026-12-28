@@ -86,7 +86,8 @@ def filled_in(archive: Any, path: str, raw: bytes) -> Optional[str]:
     if basename(path) == "index.html":
         if _CATALOG.encode() in raw:
             return _simulations_page(archive, path, raw)
-        return _courses_page(archive, path, raw)
+        if b'type="module"' in raw:
+            return _courses_page(archive, path, raw)
     return None
 
 
