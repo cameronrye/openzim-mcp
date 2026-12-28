@@ -25,6 +25,7 @@ from libzim.reader import Archive  # type: ignore[import-untyped]
 import openzim_mcp.zim_operations as _zim_ops_mod
 from openzim_mcp.archive_types import detect_archive_type
 from openzim_mcp.bundle import open_archive_token
+from openzim_mcp.course_pages import what_it_teaches
 from openzim_mcp.library import (
     DICTIONARY_LAST,
     About,
@@ -308,6 +309,17 @@ class _LibraryMixin:
             if travel and _FOR_TRAVEL & about.words:
                 score += 0.3
             return Fit(str(path), score, (pages[0],), whole=True)
+
+        return self._each_archive(look, only)
+
+    def archives_that_teach(self, what: str, only: Optional[str] = None) -> List[Fit]:
+        """The archives whose front page is a list of "courses" or "simulations"."""
+
+        def look(archive: Archive, path: Path) -> Optional[Fit]:
+            if what_it_teaches(archive) != what:
+                return None
+            size = math.log1p(archive.article_count) / 100
+            return Fit(str(path), 1.0 + size, whole=True)
 
         return self._each_archive(look, only)
 

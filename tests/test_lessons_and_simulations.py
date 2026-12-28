@@ -16,13 +16,14 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 from libzim.writer import Creator, Hint, Item, StringProvider
 
 from openzim_mcp import course_pages, passages
 from openzim_mcp.app_pages import full_page, inner_text
+from openzim_mcp.library import listing_asked
 from openzim_mcp.passages import PassageIndexes
 from openzim_mcp.simple_tools import SimpleToolsHandler
 from openzim_mcp.zim_operations import ZimOperations, zim_archive
@@ -454,6 +455,56 @@ class TestASimulation:
         assert "skate-park_en.html" in answer
 
 
+class TestAskingWhatThereIs:
+    @staticmethod
+    def _ask(ops: Any, query: str, path: Optional[Path] = None) -> str:
+        handler = SimpleToolsHandler(ops)
+        asked = str(path) if path else None
+        return str(handler.handle_zim_query(query, asked, {"compact": True}))
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "list simulations",
+            "list all simulations",
+            "Show me the interactive simulations, please",
+            "what simulations are there?",
+            "which simulations do you have",
+            "what are the available simulations",
+        ],
+    )
+    @pytest.mark.parametrize("named", [True, False])
+    def test_the_simulations(
+        self, ops: Any, folder: Path, query: str, named: bool
+    ) -> None:
+        path = folder / "phet.zim" if named else None
+        answer = self._ask(ops, query, path)
+        assert "Simulations: " in answer
+        assert ("From `phet.zim`" in answer) is not named
+
+    @pytest.mark.parametrize("query", ["list the courses", "what lessons are there"])
+    def test_the_courses(self, ops: Any, folder: Path, query: str) -> None:
+        answer = self._ask(ops, query)
+        assert "From `fcc.zim`" in answer
+        assert answer.index("From") < answer.index("JavaScript Algorithms")
+
+    def test_an_archive_that_has_none_is_searched(self, ops: Any, folder: Path) -> None:
+        path = folder / "fcc.zim"
+        assert "Simulations: " not in self._ask(ops, "list simulations", path)
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "list simulations about waves",
+            "what simulations are used for",
+            "show me the courses of the Danube",
+            "what courses do I need for a visa",
+        ],
+    )
+    def test_what_asks_for_more_is_a_question(self, query: str) -> None:
+        assert listing_asked(query) is None
+
+
 class TestAcrossTheLibrary:
     def test_the_archive_that_teaches_it_answers(self, ops: Any) -> None:
         ask = SimpleToolsHandler(ops).handle_zim_query
@@ -616,8 +667,8 @@ class TestWhatIsMissingOrDamaged:
 
     def test_another_catalogue_is_not_one_of_simulations(self) -> None:
         for script in ("var items = [];", "x = {'a': 1}", 'x = {"a": 1}'):
-            assert not course_pages.holds_courses(_Files({"catalog.js": script}))
-        assert course_pages.holds_courses(_Files({"catalog.js": _script(_CATALOG)}))
+            assert not course_pages.what_it_teaches(_Files({"catalog.js": script}))
+        assert course_pages.what_it_teaches(_Files({"catalog.js": _script(_CATALOG)}))
 
     def test_a_course_in_a_folder(self) -> None:
         route = "2022/web-design/cats/ccc1"

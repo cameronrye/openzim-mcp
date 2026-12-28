@@ -142,6 +142,9 @@ class _LibraryRoutingMixin:
         if identity:
             source = self.zim_operations.archive_a_cursor_is_from(str(identity))
             return Choice(source) if source else None
+        if params.get("list_of"):
+            what = str(params["list_of"])
+            return _first(self.zim_operations.archives_that_teach(what), archives)
         begins = params.get("partial_query") if intent == "suggestions" else None
         if begins:
             fits = self.zim_operations.archives_with(str(begins), begins=True)

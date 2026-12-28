@@ -25,7 +25,7 @@ from unicodedata import category, normalize
 
 from openzim_mcp.app_pages import inner_text
 from openzim_mcp.bundle import open_archive_token
-from openzim_mcp.course_pages import holds_courses
+from openzim_mcp.course_pages import what_it_teaches
 from openzim_mcp.timeout_utils import _DaemonExecutor
 
 logger = logging.getLogger(__name__)
@@ -194,7 +194,7 @@ def fill(index: PassageIndex, archive: Any, counts: Dict[str, int]) -> None:
     """Read what ``archive`` holds beyond its own index into ``index``."""
     pdfs = counts[_PDF] > 0
     pages = counts[_PAGE] <= _MOST_PAGES and (
-        counts[_SUBTITLES] > 0 or holds_courses(archive)
+        counts[_SUBTITLES] > 0 or bool(what_it_teaches(archive))
     )
     total = archive.all_entry_count
     end = monotonic() + _MOST_SECONDS
@@ -290,7 +290,7 @@ class PassageIndexes:
                 self._kept.move_to_end(key)
             else:
                 counts = _count(archive, _SUBTITLES, _PDF, _PAGE)
-                courses = holds_courses(archive)
+                courses = bool(what_it_teaches(archive))
                 holds_more = counts[_SUBTITLES] or counts[_PDF] or courses
                 if not holds_more or archive.all_entry_count > _MOST_ENTRIES:
                     return None
