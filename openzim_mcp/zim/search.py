@@ -2249,9 +2249,6 @@ class _SearchMixin:
                 f"`limit` and page through._\n\n"
             )
 
-        if (payload.get("_meta") or {}).get("reason") == "no_xapian_index":
-            result_text += f"_Note: {_TITLES_ONLY_HINT}_\n\n"
-
         # Compact one-liner footer — see the matching comment in the simple
         # search renderer above for rationale.
         result_text += "---\n"

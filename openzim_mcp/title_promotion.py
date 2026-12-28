@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Callable, Dict, Iterator, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from openzim_mcp.text_utils import strip_site_suffix
 
@@ -1242,6 +1242,56 @@ def _accept_possessive_redirect(promoted: Dict[str, Any], topic: str) -> bool:
     return bool(possessors & cand_tokens)
 
 
+def singular_forms(name: str) -> List[str]:
+    """What one of the things ``name`` stands for may be called.
+
+    "Polar bears" is asked for, and the page is "Polar bear". English only,
+    and generous: what comes back still has to be the name of a page.
+    """
+    rest, _, word = name.rpartition(" ")
+    low = word.lower()
+    if len(low) < 4 or not low.endswith("s") or low.endswith(("ss", "us", "is")):
+        return []
+    forms = [word[:-1]]
+    if low.endswith("ies"):
+        forms.insert(0, word[:-3] + "y")
+    elif low.endswith("es"):
+        forms.append(word[:-2])
+    return [f"{rest} {form}".strip() for form in forms]
+
+
+def has_that_name(promoted: Dict[str, Any], topic: str) -> bool:
+    """Whether the page is called ``topic``, or a redirect to it is.
+
+    An archive that sends "Black holes" to "Black hole" says that they are one.
+    """
+    wanted = _TAIL_TOKEN_RE.findall(topic.lower())
+    names = (promoted.get("pre_redirect_path"), promoted.get("path"))
+    return bool(wanted) and any(
+        _TAIL_TOKEN_RE.findall(_strip_namespace(str(name)).lower()) == wanted
+        for name in names
+        if name
+    )
+
+
+# There may be a page called "Difference" or "Something", and it is never what
+# a longer request is about: they stand for something else.
+_STANDS_FOR_ANOTHER = frozenset(
+    "another anything article articles best biggest called difference differences "
+    "entry example examples fact facts kind kinds largest list lists old page pages "
+    "question something thing things top type types way ways word words".split()
+)
+
+
+def only_small_words(text: str) -> bool:
+    """Whether ``text`` names nothing: "a", "is", "what the", "something"."""
+    words = _TAIL_TOKEN_RE.findall(text.lower())
+    return all(
+        word in _DISCRIMINATOR_STOP_WORDS or word in _STANDS_FOR_ANOTHER
+        for word in words
+    )
+
+
 def passes_z4(
     promoted: Dict[str, Any],
     topic: str,
@@ -1273,7 +1323,7 @@ def passes_z4(
     # multi-token topic veto every promotion.
     if _smear_detected_in_matched_tokens(topic, str(promoted.get("path", ""))):
         return False
-    if has_apostrophe_possessive(topic):
+    if has_apostrophe_possessive(topic) or has_that_name(promoted, topic):
         return True
     if not is_tangential_multi_token_shape(promoted, topic):
         return True
@@ -1378,7 +1428,11 @@ def iter_query_tails(
     upper = min(max_len, len(tokens))
     lower = max(1, min_len)
     for tail_len in range(upper, lower - 1, -1):
-        yield " ".join(tokens[-tail_len:])
+        tail = " ".join(tokens[-tail_len:])
+        # "A" and "Is" are pages too, but never what a longer request is about.
+        # And "1066" after a name only says which: it comes last of all.
+        if tail_len == len(tokens) or not (only_small_words(tail) or tail.isdigit()):
+            yield tail
 
 
 def iter_query_windows(
@@ -1437,4 +1491,8 @@ def iter_query_windows(
         # tail at this length; iter_query_tails already yielded it,
         # so we skip it here.
         for start in range(n - window_len):
-            yield " ".join(tokens[start : start + window_len])
+            window = " ".join(tokens[start : start + window_len])
+            if not (only_small_words(window) or window.isdigit()):
+                yield window
+    if min_len <= 1 and tokens[-1].isdigit():
+        yield tokens[-1]

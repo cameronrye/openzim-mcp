@@ -30,12 +30,16 @@ from openzim_mcp.library import (
     DICTIONARY_LAST,
     About,
     Fit,
+    Fits,
     Page,
     archive_names,
     described,
     fit,
     meaning_asked,
+    on_a_journey,
+    share_said,
     subject,
+    subject_words,
     without_its_name,
 )
 from openzim_mcp.map_questions import (
@@ -45,6 +49,7 @@ from openzim_mcp.map_questions import (
     parse_map_question,
 )
 from openzim_mcp.pagination import archive_identity
+from openzim_mcp.title_promotion import only_small_words, singular_forms
 from openzim_mcp.zim.maps import is_map
 
 if TYPE_CHECKING:
@@ -65,8 +70,11 @@ _ALSO_ON_THE_MAP = 1.5
 _MAYBE_ON_THE_MAP = 0.6
 _IS_CALLED_THAT = 0.9
 _FOR_TRAVEL = described(["travel", "wikivoyage"])
+_TRAVEL_FIRST = 0.3
 _DESCRIBES = ("Name", "Title", "Description", "Language", "Creator", "Scraper", "Tags")
 _MOST_METADATA = 2_000
+_MOST_WORDS = 8
+_AROUND_A_WORD = "\"'“”‘’.,;:!?()[]"
 
 
 class OnTheMap(NamedTuple):
@@ -139,6 +147,30 @@ def _best_pages(archive: Archive, text: str) -> Tuple[List[Page], int]:
     return _pages(archive, paths + _titled(archive, text, _BY_TITLE)), matches
 
 
+def _named_after_part(archive: Archive, text: str, query: str) -> List[Tuple[int, str]]:
+    """Paths of the pages called what a part of ``text`` says, longest part first.
+
+    Each with the place in ``text`` where that part begins. ``text`` is what
+    ``query`` is about.
+    """
+    words = [word.strip(_AROUND_A_WORD) for word in text.split()]
+    words = [word for word in words if word][:_MOST_WORDS]
+    for size in range(len(words) - 1, 0, -1):
+        found = []
+        for at in range(len(words) - size + 1):
+            part = " ".join(words[at : at + size])
+            if only_small_words(part) or f"{part} of " in query:
+                # "Side effects" is not what "side effects of ibuprofen" is on.
+                continue
+            for name in (part, *singular_forms(part)):
+                for title in dict.fromkeys((name[:1].upper() + name[1:], name)):
+                    if archive.has_entry_by_title(title):
+                        found.append((at, archive.get_entry_by_title(title).path))
+        if found:
+            return found
+    return []
+
+
 class _LibraryMixin:
     """Methods of ZimOperations that look across the library."""
 
@@ -161,15 +193,16 @@ class _LibraryMixin:
 
     def _each_archive(
         self, look: Callable[[Archive, Path], Optional[Fit]], only: Optional[str] = None
-    ) -> List[Fit]:
+    ) -> Fits:
         """What ``look`` makes of every archive, or of one, the best first.
 
         An archive that cannot be read is passed over: the others may answer.
         """
         fits = []
+        looked_at = 0
         end = time.monotonic() + _MOST_SECONDS
         rows = [{"path": only}] if only else self.list_zim_files_data()
-        for row in rows:
+        for at, row in enumerate(rows, 1):
             name = str(row.get("path") or "")
             try:
                 path = self._validate_zim_path(name)
@@ -179,12 +212,13 @@ class _LibraryMixin:
                     fits.append(found)
             except Exception as e:
                 logger.debug("passed over %s: %s", name, e)
-            if time.monotonic() > end:
+            if time.monotonic() > end and at < len(rows):
                 logger.info("stopped looking through the library at %s", name)
+                looked_at = at
                 break
-        return sorted(fits, key=lambda found: -found.score)
+        return Fits(sorted(fits, key=lambda found: -found.score), looked_at)
 
-    def fitting_archives(self, query: str, asked: Optional[str] = None) -> List[Fit]:
+    def fitting_archives(self, query: str, asked: Optional[str] = None) -> Fits:
         """The archives that have something for ``query``, the best first.
 
         ``asked`` is the whole question where ``query`` is only its subject.
@@ -202,7 +236,8 @@ class _LibraryMixin:
                     return maps[path].found
             return self._fit(archive, path, about, query, meaning=meaning)
 
-        fits = {fit.archive: fit for fit in self._each_archive(look)}
+        looked = self._each_archive(look)
+        fits = {fit.archive: fit for fit in looked}
         if question and len(maps) == 1 and (not fits or _only_for_a_map(question)):
             path, seen = next(iter(maps.items()))
             if not seen.found:
@@ -216,7 +251,7 @@ class _LibraryMixin:
             for titled in seen.elsewhere:
                 if fits.get(titled.archive, titled).score <= titled.score:
                     fits[titled.archive] = titled
-        return sorted(fits.values(), key=lambda fit: -fit.score)
+        return looked.of(sorted(fits.values(), key=lambda fit: -fit.score))
 
     def _on_the_map(
         self, archive: Archive, path: Path, question: MapQuestion, *, wait: bool
@@ -256,7 +291,11 @@ class _LibraryMixin:
             pages += [Page(passage.path, passage.title) for passage in more]
             matches += count
         found = fit(str(path), query, about, pages, matches, meaning=meaning)
-        return found._replace(instead=instead) if found else None
+        if not found:
+            return None
+        if on_a_journey(query) and _FOR_TRAVEL & about.words:
+            found = found._replace(score=found.score + _TRAVEL_FIRST)
+        return found._replace(instead=instead)
 
     def archives_with(
         self,
@@ -265,7 +304,7 @@ class _LibraryMixin:
         begins: bool = False,
         travel: bool = False,
         only: Optional[str] = None,
-    ) -> List[Fit]:
+    ) -> Fits:
         """The archives with a page called ``name``, by title or by path.
 
         With ``begins``, one whose title begins that way will do. With
@@ -274,7 +313,7 @@ class _LibraryMixin:
         """
         wanted = fold_name(name.replace("_", " "))
         if not wanted:
-            return []
+            return Fits()
         is_path = "_" in name or "/" in name
 
         def look(archive: Archive, path: Path) -> Optional[Fit]:
@@ -307,12 +346,36 @@ class _LibraryMixin:
             if about.dictionary:
                 score -= DICTIONARY_LAST
             if travel and _FOR_TRAVEL & about.words:
-                score += 0.3
+                score += _TRAVEL_FIRST
             return Fit(str(path), score, (pages[0],), whole=True)
 
         return self._each_archive(look, only)
 
-    def archives_that_teach(self, what: str, only: Optional[str] = None) -> List[Fit]:
+    def archives_with_a_part(self, query: str) -> Fits:
+        """The archives with a page called what most of ``query`` is about.
+
+        No page need hold every word of "photosynthesis overview", and the one
+        to open is "Photosynthesis". Half of it is enough where it comes first.
+        """
+        text = subject(query)
+        asked = subject_words(query)
+
+        def look(archive: Archive, path: Path) -> Optional[Fit]:
+            about = self._about(archive, path)
+            if about.dictionary or about.is_map:
+                return None
+            for at, named in _named_after_part(archive, text, query):
+                for page in _pages(archive, [named]):
+                    share = share_said(asked, page.title)
+                    if share > 0.5 or (share == 0.5 and at == 0):
+                        size = math.log1p(archive.article_count) / 100
+                        score = share + size
+                        return Fit(str(path), score, (page,), instead=page.title)
+            return None
+
+        return self._each_archive(look)
+
+    def archives_that_teach(self, what: str, only: Optional[str] = None) -> Fits:
         """The archives whose front page is a list of "courses" or "simulations"."""
 
         def look(archive: Archive, path: Path) -> Optional[Fit]:

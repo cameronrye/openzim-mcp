@@ -23,7 +23,7 @@ from typing import (
     Tuple,
 )
 
-from openzim_mcp.question_words import search_words
+from openzim_mcp.question_words import names_in, search_words
 
 # On nearly every page, or about the asking: they do not say what it is about.
 _SMALL = frozenset(
@@ -33,13 +33,21 @@ _SMALL = frozenset(
     "they thing things this to under up us was way we were what when where which "
     "who whom whose why will with would you your".split()
 )
+_POLITE = r"(?:(?:please|kindly|(?:can|could|would|will)\s+you|(?:tell|give)\s+me)\s+)*"
+_WHAT_IS = r"what(?:\s+(?:is|are)|['’]s)\s+"
+_THE_WORD = r"(?:the\s+(?:word|term|phrase|expression)\s+)?"
 _ASKS_MEANING = re.compile(
-    r"(?:please\s+)?(?:what\s+(?:is|are)\s+)?(?:the\s+)?"
-    r"(?:define|(?:definitions?|meanings?|synonyms?)\s+(?:of|for))\s+(?P<word>\S.*)",
+    rf"{_POLITE}(?:{_WHAT_IS})?(?:the\s+)?"
+    r"(?:define|(?:definitions?|meanings?|synonyms?)\s+(?:of|for))\s+"
+    rf"{_THE_WORD}(?P<word>\S.*)",
     re.IGNORECASE,
 )
 _ASKS_WHAT_IT_MEANS = re.compile(
-    r"what\s+(?:does|do|did)\s+(?P<word>\S.*?)\s+mean", re.IGNORECASE
+    rf"what\s+(?:does|do|did)\s+{_THE_WORD}(?P<word>(?!it\s)\S.*?)\s+mean"
+    rf"|{_WHAT_IS}meant\s+by\s+{_THE_WORD}(?P<by>\S.*)"
+    # "Generous definition", as one types it into a search field.
+    r"|(?!what\b|the\b|an?\b|by\b)(?P<bare>\S.*?)\s+(?:definition|meaning)",
+    re.IGNORECASE,
 )
 _ASKS_WHAT_THERE_IS = re.compile(
     r"\W*(?:please\s+)?(?:(?:can|could)\s+you\s+)?"
@@ -52,6 +60,13 @@ _ASKS_WHAT_THERE_IS = re.compile(
     re.IGNORECASE,
 )
 _COURSES = frozenset({"courses", "lessons"})
+_TRAVELLING = re.compile(
+    r"\b(?:things\s+to\s+(?:do|see)|(?:places|sights)\s+to\s+(?:go|see|visit)"
+    r"|(?:what\s+to|what\s+can\s+i)\s+(?:do|see|visit)\s+in|where\s+to\s+(?:eat|go|stay)"
+    r"|travel\s+guide|(?:trip|travel(?:l?ing)?|get(?:ting)?|day\s+trips?)\s+(?:from|to)"
+    r"|visit(?:ing)?|itinerary|sightseeing|nightlife|hotels?|hostels?|restaurants?)\b",
+    re.IGNORECASE,
+)
 # A saying can be looked up too, a sentence cannot.
 _MOST_WORDS_IN_A_TERM = 4
 # "World War II" is asked for as "world war 2".
@@ -71,6 +86,8 @@ _CLEAR_BY_NAME = 0.3
 _WORTH_NAMING = 0.6
 # What a dictionary is worth less, where not the meaning of a word was asked.
 DICTIONARY_LAST = 0.3
+# Too little to matter but between equals.
+_FOR_ITS_SIZE = 0.02
 _PAGES_SHOWN = 3
 _OTHERS_SHOWN = 3
 _MOST_PATH = 100
@@ -98,6 +115,28 @@ class Fit(NamedTuple):
     whole: bool = False
     # What to look for in it, when that is not what was typed.
     instead: str = ""
+
+
+class Fits(List[Fit]):
+    """The archives that fit, the best first, and whether all were looked at."""
+
+    def __init__(self, fits: Iterable[Fit] = (), looked_at: int = 0) -> None:
+        super().__init__(fits)
+        # How many, where time ran out before the last one, and otherwise 0.
+        self.looked_at = looked_at
+
+    def of(self, fits: Iterable[Fit]) -> Fits:
+        """``fits`` instead, from the same look."""
+        return Fits(fits, self.looked_at)
+
+    def searched(self, count: int) -> str:
+        """The archives this speaks for, of ``count``."""
+        if not self.looked_at:
+            return f"the {count} archives"
+        return (
+            f"the first {self.looked_at} of the {count} archives, which is all "
+            "there was time for (name another with `zim_file_path`),"
+        )
 
 
 class About(NamedTuple):
@@ -165,7 +204,8 @@ def term_asked(query: str) -> Optional[str]:
     """The word or saying whose meaning ``query`` asks for, if it does."""
     text = " ".join(query.split()).strip(_QUOTES)
     asked = _ASKS_WHAT_IT_MEANS.fullmatch(text) or _ASKS_MEANING.fullmatch(text)
-    term = asked.group("word").strip(_QUOTES) if asked else ""
+    said = next(filter(None, asked.groupdict().values()), "") if asked else ""
+    term = said.strip(_QUOTES)
     return term if 0 < len(term.split()) <= _MOST_WORDS_IN_A_TERM else None
 
 
@@ -185,11 +225,24 @@ def meaning_asked(query: str) -> bool:
     return term_asked(query) is not None
 
 
+def on_a_journey(query: str) -> bool:
+    """Whether ``query`` is what a traveller asks, whatever the place."""
+    return bool(_TRAVELLING.search(query))
+
+
 def subject(query: str) -> str:
     """The words of ``query`` that a page about it would hold."""
     said = term_asked(query) or search_words(query)
-    kept = [word for word in said.split() if set(_words(word)) - _SMALL]
+    names = _names(query)
+    kept = [word for word in said.split() if set(_words(word)) - (_SMALL - names)]
     return " ".join(kept) or said
+
+
+def _names(query: str) -> AbstractSet[str]:
+    """The words of ``query`` that belong to a name, as titles are read."""
+    words = query.split()
+    named = (word for word, name in zip(words, names_in(words)) if name)
+    return frozenset(part for word in named for part in _words(word))
 
 
 def without_its_name(text: str, about: About) -> str:
@@ -205,7 +258,8 @@ def without_its_name(text: str, about: About) -> str:
 def subject_words(query: str) -> List[str]:
     """What ``query`` is about, each word once and without its ending."""
     words = _words(subject(query))
-    telling = [word for word in words if word not in _SMALL] or words
+    small = _SMALL - _names(query)
+    telling = [word for word in words if word not in small] or words
     return list(dict.fromkeys(map(_stem, telling)))
 
 
@@ -230,7 +284,7 @@ def fit(
     many there are. ``meaning`` says that the meaning of a word was asked for.
     """
     asked = subject_words(query)
-    if not asked or not pages:
+    if not (asked and pages):
         return None
     titles = [{_stem(word) for word in _words(page.title)} for page in pages]
     # " | Based Cooking", on every page there is, says nothing about this one.
@@ -248,6 +302,10 @@ def fit(
     named = sum(word in about.words for word in asked) / len(asked)
     common = min(math.log1p(matches) / math.log1p(max(about.articles, 1)), 1.0)
     score = 2 * best + named + 0.4 * common
+    whole = any(share >= 1 for _, _, share in ranked)
+    if whole:
+        # Of two that have a page of that name, the larger archive says more.
+        score += _FOR_ITS_SIZE * math.log1p(about.articles)
     if about.dictionary:
         # It has a page for nearly every word, and says least about each.
         score += 1.2 if meaning else -DICTIONARY_LAST
@@ -262,7 +320,7 @@ def fit(
         archive,
         score,
         tuple(shown.values())[:_PAGES_SHOWN],
-        whole=any(share >= 1 for _, _, share in ranked),
+        whole=whole,
     )
 
 
@@ -301,13 +359,15 @@ def _name_of(archive: str, archives: Sequence[str]) -> str:
     return dict(zip(archives, archive_names(archives))).get(archive, archive)
 
 
-def no_page_called(name: str, count: int) -> str:
-    """That no archive has a page of that name."""
-    called = _shown(name)[:_MOST_TITLE]
-    return f"None of the {count} archives has a page called `{called}`."
+def no_page_called(name: str, searched: str) -> str:
+    """That none of the archives ``searched`` has a page of that name."""
+    return f"None of {searched} has a page called `{_shown(name)[:_MOST_TITLE]}`."
 
 
-def introduction(chosen: str, fits: Sequence[Fit], archives: Sequence[str]) -> str:
+_ALSO_IN = " Also in "
+
+
+def introduction(chosen: str, fits: Fits, archives: Sequence[str]) -> str:
     """Which archive an answer is from, and where else there is something.
 
     ``archives`` are all there are: two of them may have the same name.
@@ -321,7 +381,8 @@ def introduction(chosen: str, fits: Sequence[Fit], archives: Sequence[str]) -> s
         and (found.whole or found.score >= _WORTH_NAMING or not sure)
     ][:_OTHERS_SHOWN]
     name = _name_of(chosen, archives)
-    text = f"From `{name}`, the best match of {len(archives)} archives."
+    looked = f"the first {fits.looked_at} of " if fits.looked_at else ""
+    text = f"From `{name}`, the best match of {looked}{len(archives)} archives."
     if others:
         also = [
             f"`{_name_of(found.archive, archives)}`"
@@ -333,21 +394,24 @@ def introduction(chosen: str, fits: Sequence[Fit], archives: Sequence[str]) -> s
             for found in others
         ]
         text += (
-            f" Also in {', '.join(also)}: ask again with `zim_file_path` set to "
+            f"{_ALSO_IN}{', '.join(also)}: ask again with `zim_file_path` set to "
             "one of these names."
         )
     return text + "\n\n"
 
 
-def closest(fits: Sequence[Fit], archives: Sequence[str], name: str = "") -> str:
+def shortened(lead: str) -> str:
+    """What ``introduction`` says without the other archives."""
+    return lead.split(_ALSO_IN, 1)[0].rstrip() + "\n\n" if lead else ""
+
+
+def closest(fits: Fits, archives: Sequence[str], name: str = "") -> str:
     """What there is when no page is plainly about the question, or has ``name``."""
     shown = [found for found in fits if found.pages][: _OTHERS_SHOWN + 1]
-    count = len(archives)
-    lead = f"No page in the {count} archives is plainly about this."
+    searched = fits.searched(len(archives))
+    lead = f"No page in {searched} is plainly about this."
     if name:
-        lead = no_page_called(name, count)
-    if not shown:
-        return lead
+        lead = no_page_called(name, searched)
     lines = [f"{lead} These hold the words:", ""]
     for found in shown:
         lines.append(f"**`{_name_of(found.archive, archives)}`**")

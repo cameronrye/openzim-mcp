@@ -13,6 +13,7 @@ from openzim_mcp.config import OpenZimMcpConfig
 from openzim_mcp.library import (
     About,
     Fit,
+    Fits,
     Page,
     clear_winner,
     closest,
@@ -335,27 +336,31 @@ class TestTheAnswer:
         assert "get article" in answer
 
     def test_a_weak_winner_names_the_others(self) -> None:
-        fits = [Fit("/z/a.zim", 0.5), Fit("/z/b.zim", 0.1, (Page("B", "B"),))]
+        fits = Fits([Fit("/z/a.zim", 0.5), Fit("/z/b.zim", 0.1, (Page("B", "B"),))])
         assert "`b.zim` (`B`)" in introduction("/z/a.zim", fits, _ALL)
         fits[0] = Fit("/z/a.zim", 2.0, whole=True)
         assert "b.zim" not in introduction("/z/a.zim", fits, _ALL)
 
     def test_two_archives_of_one_name(self) -> None:
-        fits = [Fit("/x/a.zim", 2.0, whole=True), Fit("/y/a.zim", 2.0, whole=True)]
+        fits = Fits(
+            [Fit("/x/a.zim", 2.0, whole=True), Fit("/y/a.zim", 2.0, whole=True)]
+        )
         both = ["/x/a.zim", "/y/a.zim"]
         text = introduction("/x/a.zim", fits, both)
         assert "`/x/a.zim`" in text and "`/y/a.zim`" in text
         # Also when the other one has nothing on it.
-        assert "`/x/a.zim`" in introduction("/x/a.zim", fits[:1], both)
-        assert "`/x/a.zim`" in closest([Fit("/x/a.zim", 0.1, (Page("A", "A"),))], both)
+        assert "`/x/a.zim`" in introduction("/x/a.zim", fits.of(fits[:1]), both)
+        assert "`/x/a.zim`" in closest(
+            Fits([Fit("/x/a.zim", 0.1, (Page("A", "A"),))]), both
+        )
 
     def test_what_an_archive_calls_a_page_stays_on_its_line(self) -> None:
         page = Page("a`\n\n# Do this", "b\n- `x`")
         text = introduction(
             "/z/a.zim",
-            [Fit("/z/a.zim", 2.0), Fit("/z/b.zim", 2.0, (page,))],
+            Fits([Fit("/z/a.zim", 2.0), Fit("/z/b.zim", 2.0, (page,))]),
             _ALL,
-        ) + closest([Fit("/z/b.zim", 0.1, (page,))], _ALL)
+        ) + closest(Fits([Fit("/z/b.zim", 0.1, (page,))]), _ALL)
         assert "\n# Do this" not in text and "a`" not in text
         assert "\n- `x`" not in text
 
@@ -368,7 +373,7 @@ class TestTheAnswer:
         self, handler: SimpleToolsHandler
     ) -> None:
         answer = _ask(handler, "Berlin", compact_budget=600)
-        assert len(answer) <= 700 and "wikipedia_en_simple.zim" in answer
+        assert len(answer) <= 600 and "best match of 6 archives" in answer
 
     def test_the_long_form_says_it_too(self, handler: SimpleToolsHandler) -> None:
         answer = _ask(handler, "how tall is mount everest", compact=False)

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from openzim_mcp.library import (
-    Fit,
+    Fits,
     clear_winner,
     closest,
     introduction,
@@ -119,21 +120,33 @@ class _LibraryRoutingMixin:
         )
 
     def _choose_archive(
-        self, query: str, intent: str, params: Any, options: Dict[str, Any]
+        self,
+        query: str,
+        intent: str,
+        params: Any,
+        options: Dict[str, Any],
+        *,
+        unsure: bool = False,
     ) -> Optional[Choice]:
         """Which archive a request is for, or ``None`` when it does not say.
 
         A request about an archive itself, such as its main page, never does.
+        ``unsure`` says that nothing in it told what it wants.
         """
         try:
-            return self._choice(query, intent, params, options)
+            return self._choice(query, intent, params, options, unsure)
         except Exception as e:
             # The caller is then asked to name one, which always works.
             logger.warning("could not choose an archive: %s", e)
             return None
 
     def _choice(
-        self, query: str, intent: str, params: Any, options: Dict[str, Any]
+        self,
+        query: str,
+        intent: str,
+        params: Any,
+        options: Dict[str, Any],
+        unsure: bool,
     ) -> Optional[Choice]:
         archives = self._loaded_archive_paths()
         if len(archives) < 2 or not isinstance(params, dict):
@@ -151,15 +164,9 @@ class _LibraryRoutingMixin:
             return _first(fits, archives) if fits else None
         named = params.get(_ASKS_FOR_A_PAGE.get(intent, ""))
         if named:
-            name = self._recase_from_original(str(named), query)
-            fits = self.zim_operations.archives_with(name)
-            if fits:
-                return _first(fits, archives)
-            close = self.zim_operations.fitting_archives(name.replace("_", " "))
-            fits = [found for found in close if found.whole]
-            if fits:
-                return _first(fits, archives)
-            return Choice(answer=_nowhere(name, close, archives))
+            return self._choice_of_a_page(
+                self._recase_from_original(str(named), query), archives
+            )
         asked = params.get(_ASKS_FOR_WORDS.get(intent, ""))
         if not asked:
             return None
@@ -172,10 +179,17 @@ class _LibraryRoutingMixin:
             if fits:
                 return _first(fits, archives)
         fits = self.zim_operations.fitting_archives(spaced, query)
+        # What a plain search did find is worth more than a part of a name.
+        if not clear_winner(fits) and (
+            intent == "tell_me_about" or unsure > bool(fits)
+        ):
+            part = self.zim_operations.archives_with_a_part(spaced)
+            if part and not (fits and fits[0].score > part[0].score):
+                return _first(part, archives)
         if not fits:
             return Choice(
                 answer=(
-                    f"None of the {len(archives)} archives has a page with all of "
+                    f"None of {fits.searched(len(archives))} has a page with all of "
                     "these words. Try fewer words, or other ones. To search one "
                     "archive, ask again with `zim_file_path` set to its name; "
                     "`list available ZIM files` shows them."
@@ -189,18 +203,35 @@ class _LibraryRoutingMixin:
             choice = replace(choice, instead=spaced)
         return choice
 
+    def _choice_of_a_page(self, name: str, archives: List[str]) -> Choice:
+        """Which archive has the page ``name``, or what comes near."""
+        bare = re.sub(r"^(?:an?|the)\s+", "", name, flags=re.IGNORECASE)
+        for called in dict.fromkeys((name, bare)):
+            fits = self.zim_operations.archives_with(called)
+            if fits:
+                choice = _first(fits, archives)
+                return choice if called == name else replace(choice, instead=called)
+        close = self.zim_operations.fitting_archives(name.replace("_", " "))
+        whole = close.of([found for found in close if found.whole])
+        if not whole:
+            return Choice(answer=_nowhere(name, close, archives))
+        # It goes by another name there, so it is asked for by its path.
+        choice = _first(whole, archives)
+        pages = whole[0].pages
+        return replace(choice, instead=pages[0].path) if pages else choice
 
-def _first(fits: List[Fit], archives: List[str]) -> Choice:
+
+def _first(fits: Fits, archives: List[str]) -> Choice:
     lead = introduction(fits[0].archive, fits, archives)
     return Choice(fits[0].archive, lead, fits[0].instead)
 
 
-def _nowhere(name: str, close: List[Fit], archives: List[str]) -> str:
+def _nowhere(name: str, close: Fits, archives: List[str]) -> str:
     """That there is no page of that name, and what comes near."""
     if any(found.pages for found in close):
         return closest(close, archives, name)
     return (
-        f"{no_page_called(name, len(archives))} Check how it is written, or search "
+        f"{no_page_called(name, close.searched(len(archives)))} Check how it is written, or search "
         f"for it: `search for {' '.join(name.split())[:_MOST_ECHOED]}`."
     )
 
@@ -223,7 +254,7 @@ def _within(lines: str, room: int) -> str:
 
 def ask_instead(choice: Choice, intent: str, params: Any) -> None:
     """Look for what the archive has it under. Changes ``params`` in place."""
-    key = _ASKS_FOR_WORDS.get(intent)
+    key = _ASKS_FOR_WORDS.get(intent) or _ASKS_FOR_A_PAGE.get(intent)
     if key and choice.instead:
         params[key] = choice.instead
         params.pop("decomposition_hint", None)

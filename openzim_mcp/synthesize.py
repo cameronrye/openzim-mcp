@@ -36,10 +36,12 @@ from openzim_mcp.title_promotion import (
     accept_tail_promotion,
     find_title_match,
     has_apostrophe_possessive,
+    has_that_name,
     is_single_token_tail_match,
     is_strong_canonical_title_match,
     iter_query_tails,
     passes_z4,
+    singular_forms,
 )
 from openzim_mcp.tool_schemas import (
     Citation,
@@ -1399,22 +1401,30 @@ def _promote_title_match(
     # path lives in the ``(archive, vp)`` tuple and is what
     # ``find_entry_by_title_data`` expects for the single-archive call.
     title_match_hit = getattr(search_handler, "title_match_hit", None)
-    for (archive, vp), archive_name in zip(archives, archives_searched):
+    # What was typed, in every archive, and then "polar bear" for "polar bears".
+    for wanted, (archive, vp), archive_name in (
+        (wanted, pair, archive_name)
+        for wanted in (query, *singular_forms(query))
+        for pair, archive_name in zip(archives, archives_searched)
+    ):
+        typed = wanted == query
         try:
             full_probe = find_title_match(
-                search_handler, str(vp), query, min_score=0.95
+                search_handler, str(vp), wanted, min_score=0.95 if typed else 1.0
             )
         except Exception as e:
             logger.debug(
                 "_promote_title_match: pass-0 probe failed for %s on %r: %s",
                 archive_name,
-                query,
+                wanted,
                 e,
             )
             continue
         if not (isinstance(full_probe, dict) and full_probe.get("path")):
             continue
-        if not accept_possessive_promotion(full_probe, query):
+        if not typed and not has_that_name(full_probe, wanted):
+            continue
+        if not accept_possessive_promotion(full_probe, wanted):
             continue
 
         # Post-b11 Z4 layer, shared with the tell_me_about path via
@@ -1428,7 +1438,7 @@ def _promote_title_match(
         def _z4_probe(tok: str, _vp: Path = vp) -> Optional[dict]:
             return find_title_match(search_handler, str(_vp), tok)
 
-        if not passes_z4(full_probe, query, _z4_probe):
+        if not passes_z4(full_probe, wanted, _z4_probe):
             continue
         full_path = str(full_probe["path"])
         existing_paths_p0 = {(name, str(h.get("path", ""))) for name, h in top_hits}

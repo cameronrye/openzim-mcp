@@ -2042,7 +2042,7 @@ def test_documented_fence_scope_matches_the_code() -> None:
     # The page lists the fenced intents in one inline run; take the backticked
     # tokens from that sentence alone, so unrelated code spans elsewhere in the
     # section (`compact`, `zim_get`) cannot pad the set.
-    listing = section.split("only for\nthese ten intents:", 1)[1].split(".", 1)[0]
+    listing = section.split("only for\nthese eleven intents:", 1)[1].split(".", 1)[0]
     documented = set(re.findall(r"`([a-z_]+)`", listing))
 
     assert documented == live, (
@@ -2050,8 +2050,8 @@ def test_documented_fence_scope_matches_the_code() -> None:
         f"fences.\n  fenced but undocumented: {sorted(live - documented)}"
         f"\n  documented but not fenced: {sorted(documented - live)}"
     )
-    assert len(live) == 10, (
-        f"the page says 'these ten intents' but {len(live)} are fenced — "
+    assert len(live) == 11, (
+        f"the page says 'these eleven intents' but {len(live)} are fenced — "
         "update the wording as well as the list"
     )
 

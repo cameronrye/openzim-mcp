@@ -174,8 +174,9 @@ between it and the model is the disclaimer sentence asking the model not to obey
 fence as provenance labelling, not as a filter.
 
 **Where it applies.** On every answer of `zim_map` that shows places. Otherwise only on `zim_query`, only when `compact` is on (its default), and only for
-these ten intents: `main_page`, `get_article`, `get_zim_entries`, `tell_me_about`, `summary`,
-`get_section`, `search`, `filtered_search`, `search_all`, `suggestions`.
+these eleven intents: `main_page`, `get_article`, `get_zim_entries`, `tell_me_about`, `summary`,
+`get_section`, `search`, `filtered_search`, `search_all`, `suggestions`, `find_by_title`. A reply
+that offers pages from several archives to choose from is fenced for every intent.
 
 Within those intents, a reply the server wrote entirely itself — the guidance a missing argument
 gets, or a not-found for the path the caller typed — is not fenced: the disclaimer would tell the
