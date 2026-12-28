@@ -5,8 +5,9 @@ text of a PDF is indexed since the middle of 2024, and not in older libraries.
 Both are read once, the first time such an archive is searched, into an index
 that lives in memory. Nothing is written beside the archive.
 
-A library of thousands of talks takes a minute. A search waits a few seconds
-for it, then answers from what has been read so far and says so.
+Most take a few seconds and a set of thousands of talks a quarter of a minute.
+A search waits a little for it, then answers from what has been read so far and
+says so.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from collections import OrderedDict
 from pathlib import Path
 from time import monotonic
 from typing import Any, Collection, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from unicodedata import category, normalize
 
 from openzim_mcp.app_pages import inner_text
 from openzim_mcp.bundle import open_archive_token
@@ -38,10 +40,37 @@ _MOST_ENTRIES = 1_000_000
 _MOST_WORDS = 12
 _SHOWN_WORDS = 48
 
-_WORD = re.compile(r"\w+")
+# Reading stops then, whatever is left. The next archive is waiting.
+_MOST_SECONDS = 600
+
+# Thai, Lao, Burmese, Khmer, Japanese and Chinese put no space between words.
+# With one between their letters, which nobody sees, a word is found inside a
+# sentence: its letters are a phrase.
+_UNSPACED = (
+    "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff"
+    "\u3005-\u3007\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf"
+    "\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f\U00020000-\U0003ffff"
+)
+_LETTER = re.compile(rf"(?=[{_UNSPACED}])(?=\w)|(?<=[{_UNSPACED}])(?=[^{_UNSPACED}])")
+_NO_SPACE = "\u200b"
 _PAGE = "text/html"
 _PDF = "application/pdf"
 _SUBTITLES = "text/vtt"
+
+
+def _well_formed(text: str) -> str:
+    """``text`` in the one form that is stored and searched for.
+
+    Without half characters, which a damaged file can hold and nothing can store.
+    """
+    return normalize("NFC", text.encode("utf-8", "replace").decode())
+
+
+def _words(text: str) -> List[str]:
+    """The words of a text, each with the vowels and accents set on its letters."""
+    return "".join(
+        c if c.isalnum() or category(c)[0] == "M" else " " for c in text
+    ).split()
 
 
 class Passage(NamedTuple):
@@ -62,13 +91,14 @@ class PassageIndex:
         self._db = sqlite3.connect(":memory:", check_same_thread=False)
         self._db.execute(
             "CREATE VIRTUAL TABLE passage USING fts5(text, place UNINDEXED, "
-            "page UNINDEXED, tokenize = 'porter unicode61 remove_diacritics 2')"
+            'page UNINDEXED, tokenize = "porter unicode61 remove_diacritics 2 '
+            "categories 'L* N* Co M*'\")"
         )
         self._pages: List[Tuple[str, str]] = []
-        self._size = 0
+        self.size = 0
         self._started = monotonic()
         self.finished = threading.Event()
-        # Between 0 and 1.
+        # Between 0 and 1. It stays below 1 when the reading was cut short.
         self.progress = 0.0
 
     @property
@@ -79,18 +109,22 @@ class PassageIndex:
     @property
     def full(self) -> bool:
         """Whether it has reached the size it may take in memory."""
-        return self._size >= _MOST_TEXT
+        return self.size >= _MOST_TEXT
 
     def add(self, path: str, title: str, said: Sequence[Tuple[str, str]]) -> None:
         """Add a page and its passages, each a place and a text."""
+        title = " ".join(_well_formed(title).split())
+        texts = [
+            (_LETTER.sub(_NO_SPACE, _well_formed(text)), place) for place, text in said
+        ]
         with self._lock:
             page = len(self._pages)
-            self._pages.append((path, " ".join(title.split())))
+            self._pages.append((path, title))
             self._db.executemany(
                 "INSERT INTO passage VALUES (?, ?, ?)",
-                [(text, place, page) for place, text in said],
+                [(text, place, page) for text, place in texts],
             )
-            self._size += sum(len(text) for _, text in said)
+            self.size += sum(len(text) for text, _ in texts)
 
     def wait(self) -> None:
         """Give an index that was just started a little time to be complete."""
@@ -104,8 +138,10 @@ class PassageIndex:
         A page counts when it has every word, as in a search of the archive.
         ``known`` are paths that are not wanted.
         """
-        words = [f'"{word}"' for word in dict.fromkeys(_WORD.findall(query))]
-        words = words[:_MOST_WORDS]
+        words = [
+            f'"{_LETTER.sub(_NO_SPACE, word)}"'
+            for word in dict.fromkeys(_words(_well_formed(query)))
+        ][:_MOST_WORDS]
         if not words:
             return [], 0
         one = "SELECT page FROM passage WHERE passage MATCH ?"
@@ -135,6 +171,7 @@ class PassageIndex:
                     "FROM passage WHERE passage MATCH ? AND rowid = ?",
                     (_SHOWN_WORDS, any_word, row),
                 ).fetchone()
+                text = text.replace(_NO_SPACE, "")
                 found.append(Passage(*self._pages[page], place, text))
         return found, len(pages)
 
@@ -144,9 +181,12 @@ def fill(index: PassageIndex, archive: Any, counts: Dict[str, int]) -> None:
     pdfs = counts[_PDF] > 0
     pages = counts[_SUBTITLES] > 0 and counts[_PAGE] <= _MOST_PAGES
     total = archive.all_entry_count
+    end = monotonic() + _MOST_SECONDS
     for number in range(total):
         index.progress = number / total
-        if index.full or not (pdfs or pages):
+        if index.full or monotonic() > end:
+            return
+        if not (pdfs or pages):
             break
         entry = archive._get_entry_by_id(number)
         if entry.is_redirect:
@@ -158,16 +198,16 @@ def fill(index: PassageIndex, archive: Any, counts: Dict[str, int]) -> None:
             continue
         try:
             found = inner_text(archive, entry.path, mime, bytes(item.content))
+            if found is None:
+                continue
+            title, said = found
+            if is_pdf and _is_indexed(archive, entry.path, said):
+                pdfs = False
+                continue
+            index.add(entry.path, title, said)
         except Exception as e:
             logger.info("could not read %s for the search: %s", entry.path, e)
-            continue
-        if found is None:
-            continue
-        title, said = found
-        if is_pdf and _is_indexed(archive, entry.path, said):
-            pdfs = False
-            continue
-        index.add(entry.path, title, said)
+    index.progress = 1.0
 
 
 def _is_indexed(archive: Any, path: str, said: Sequence[Tuple[str, str]]) -> bool:
@@ -179,7 +219,7 @@ def _is_indexed(archive: Any, path: str, said: Sequence[Tuple[str, str]]) -> boo
 
     text = max((text for place, text in said if place), key=len, default="")
     # Its six longest words are as good as a quotation.
-    words = sorted({w for w in _WORD.findall(text) if w.isalpha()}, key=len)[-6:]
+    words = sorted({w for w in _words(text) if not w.isdecimal()}, key=len)[-6:]
     search = Searcher(archive).search(Query().set_query(" ".join(words)))
     return path in set(search.getResults(0, 50))
 
@@ -203,8 +243,7 @@ class PassageIndexes:
 
     def __init__(self) -> None:
         """Start with none."""
-        # ``None`` for an archive that has nothing to add.
-        self._kept: OrderedDict[Tuple[str, str], Optional[PassageIndex]] = OrderedDict()
+        self._kept: OrderedDict[Tuple[str, str], PassageIndex] = OrderedDict()
         self._lock = threading.Lock()
         # One at a time: it keeps a processor busy.
         self._worker = _DaemonExecutor(1, "passage-index")
@@ -214,29 +253,37 @@ class PassageIndexes:
     ) -> Optional[PassageIndex]:
         """The index of an open archive, or ``None`` when it needs none.
 
-        With ``start`` unset, only one that is there already: a search across
-        every archive should not set off the reading of each.
+        With ``start`` unset, one that is not there already is empty and stays
+        so: a search across every archive should not set off the reading of each.
         """
         # Names this very file, so an archive replaced on disk is read anew.
         key = (str(path), open_archive_token(path))
         with self._lock:
-            if key not in self._kept:
+            index = self._kept.get(key)
+            if index is not None:
+                self._kept.move_to_end(key)
+            else:
                 counts = _count(archive, _SUBTITLES, _PDF, _PAGE)
                 holds_more = counts[_SUBTITLES] or counts[_PDF]
                 if not holds_more or archive.all_entry_count > _MOST_ENTRIES:
-                    self._kept[key] = None
-                elif not start:
                     return None
-                else:
-                    self._kept[key] = index = PassageIndex()
+                index = PassageIndex()
+                if start:
+                    self._make_room()
+                    self._kept[key] = index
                     self._worker.submit(self._fill, index, archive, counts)
-                while len(self._kept) > _MOST_KEPT:
-                    self._kept.popitem(last=False)
-            self._kept.move_to_end(key)
-            found = self._kept[key]
-        if found is not None and start:
-            found.wait()
-        return found
+        if start:
+            index.wait()
+        return index
+
+    def _make_room(self) -> None:
+        """Drop those used longest ago, but none that is still being read."""
+        done = [key for key, index in self._kept.items() if index.finished.is_set()]
+        for key in done:
+            size = sum(index.size for index in self._kept.values())
+            if len(self._kept) < _MOST_KEPT and size < _MOST_TEXT:
+                break
+            del self._kept[key]
 
     @staticmethod
     def _fill(index: PassageIndex, archive: Any, counts: Dict[str, int]) -> None:

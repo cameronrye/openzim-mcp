@@ -7,6 +7,7 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from unicodedata import normalize
 
 import pytest
 from libzim.reader import Archive
@@ -123,8 +124,8 @@ def talks(tmp_path_factory: pytest.TempPathFactory) -> str:
 def manuals(tmp_path_factory: pytest.TempPathFactory) -> str:
     """A library from before PDFs were indexed by the tools that build archives."""
     database = (
-        "var DATABASE = [{'_id': '0', 'ti': 'Water in an Emergency', "
-        "'dsc': 'A fact sheet', 'aut': 'Dept of Health', 'fp': ['w.pdf']}];"
+        "var DATABASE = [\n{'_id': '0', 'ti': 'Water in an Emergency', "
+        "'dsc': 'A fact sheet', 'aut': 'Dept of Health', 'fp': ['w.pdf']},\n];"
     )
     pdf = make_pdf(["Store one gallon."], ["Add two drops of household bleach."])
     return _make(
@@ -213,6 +214,10 @@ def _built(zim: str) -> Optional[PassageIndex]:
     return PassageIndexes().get(Archive(zim), Path(zim))
 
 
+def _get(indexes: PassageIndexes, zim: str) -> Optional[PassageIndex]:
+    return indexes.get(Archive(zim), Path(zim))
+
+
 class TestPages:
     def test_a_full_page_is_left_alone(self, talks: str) -> None:
         page = _search(talks, "graffiti", limit=1)
@@ -261,12 +266,56 @@ class TestTheIndex:
         ops.search_zim_file_data(talks, "chorus")
         assert '"birds"' in json.dumps(ops.search_all_data("dawn chorus"))
 
+    def test_a_search_of_every_archive_is_not_kept_for_this_one(
+        self, talks: str
+    ) -> None:
+        """It did not look at what is said, so it is no answer to a search here."""
+        ops = make_zim_ops(str(Path(talks).parent))
+        everywhere = ops.search_all_data("graffiti", limit_per_file=5)
+        assert "yarn" in str(everywhere) and "carts" not in str(everywhere)
+        assert "still being read" not in str(everywhere)
+        page = ops.search_zim_file_data(talks, "graffiti", 5)
+        assert _paths(page) == ["yarn", "carts"]
+
     def test_only_a_few_are_kept(self, tmp_path: Path) -> None:
         indexes = PassageIndexes()
         archives = [_make(tmp_path / f"{n}.zim", _TALKS) for n in range(5)]
-        made = [indexes.get(Archive(zim), Path(zim)) for zim in archives]
-        assert indexes.get(Archive(archives[4]), Path(archives[4])) is made[4]
-        assert indexes.get(Archive(archives[0]), Path(archives[0])) is not made[0]
+        made = [_get(indexes, zim) for zim in archives[:4]]
+        assert _get(indexes, archives[0]) is made[0]
+        _get(indexes, archives[4])
+        # The one used longest ago made room.
+        assert _get(indexes, archives[0]) is made[0]
+        assert _get(indexes, archives[1]) is not made[1]
+
+    def test_large_ones_make_room_sooner(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        indexes = PassageIndexes()
+        first, second = (_make(tmp_path / f"{n}.zim", _TALKS) for n in range(2))
+        made = _get(indexes, first)
+        monkeypatch.setattr(passages, "_MOST_TEXT", 50)
+        _get(indexes, second)
+        assert _get(indexes, first) is not made
+
+    def test_archives_that_need_none_take_no_room(self, tmp_path: Path) -> None:
+        indexes = PassageIndexes()
+        zim = _make(tmp_path / "talks.zim", _TALKS)
+        made = _get(indexes, zim)
+        for n in range(6):
+            assert _get(indexes, _make(tmp_path / f"{n}.zim", _TALKS[-1:])) is None
+        assert _get(indexes, zim) is made
+
+    def test_one_still_being_read_is_not_thrown_away(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        go_on = threading.Event()
+        monkeypatch.setattr(passages, "fill", lambda *_: go_on.wait(10))
+        monkeypatch.setattr(passages, "MAX_WAIT_S", 0)
+        indexes = PassageIndexes()
+        archives = [_make(tmp_path / f"{n}.zim", _TALKS) for n in range(6)]
+        made = [_get(indexes, zim) for zim in archives]
+        assert [_get(indexes, zim) for zim in archives] == made
+        go_on.set()
 
     def test_a_huge_archive_is_not_read(
         self, talks: str, monkeypatch: pytest.MonkeyPatch
@@ -349,6 +398,24 @@ class TestWhatIsOpened:
         monkeypatch.setattr(passages, "_MOST_TEXT", 7)
         assert self._opened(*((str(n), _PDF) for n in range(5))) == ["0", "1"]
 
+    def test_nothing_after_the_time_is_up(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ticks = iter(range(0, 10_000, 250))
+        monkeypatch.setattr(passages, "monotonic", lambda: next(ticks))
+        assert self._opened(*((str(n), _PDF) for n in range(9))) == ["0", "1"]
+
+    def test_how_much_was_read_is_known(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def progress() -> float:
+            index = PassageIndex()
+            archive = _Listing(*((str(n), _PDF) for n in range(4)))
+            passages.fill(index, archive, {_PDF: 4, _VTT: 0, _HTML: 0})
+            return index.progress
+
+        assert progress() == 1
+        monkeypatch.setattr(passages, "_MOST_TEXT", 7)
+        assert progress() == 0.5
+
     def test_no_other_pdf_once_one_is_known_to_be_indexed(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -370,8 +437,9 @@ class TestWhatIsOpened:
     ) -> None:
         monkeypatch.setattr(passages, "_is_indexed", lambda *_: True)
         archive = _Listing(*((str(n), _PDF) for n in range(9)))
-        passages.fill(PassageIndex(), archive, {_PDF: 9, _VTT: 0, _HTML: 0})
-        assert archive.looked_at == 1
+        index = PassageIndex()
+        passages.fill(index, archive, {_PDF: 9, _VTT: 0, _HTML: 0})
+        assert archive.looked_at == 1 and index.progress == 1
 
     def test_only_the_text_of_a_pdf_shows_that_it_is_indexed(self, talks: str) -> None:
         """Its title is in the index of any archive."""
@@ -438,6 +506,29 @@ class TestWhileItIsMade:
             assert "still being read" in answer
 
 
+class TestWhenItIsCutShort:
+    def test_the_answer_says_how_much_was_read(
+        self, talks: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(passages, "_MOST_TEXT", 10)
+        ops = make_zim_ops(str(Path(talks).parent))
+        hints = [
+            ops.search_zim_file_data(talks, "police")["_meta"]["hint"] for _ in "12"
+        ]
+        assert "Only the first" in hints[0] and "still being read" not in hints[0]
+        assert hints[0] == hints[1]
+
+    def test_so_does_one_that_failed(
+        self, talks: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fill(*_: Any) -> None:
+            raise OSError("disk")
+
+        monkeypatch.setattr(passages, "fill", fill)
+        page = _search(talks, "police")
+        assert "Only the first 0%" in page["_meta"]["hint"]
+
+
 def _index(*docs: Tuple[str, List[Tuple[str, str]]]) -> PassageIndex:
     index = PassageIndex()
     for path, said in docs:
@@ -492,6 +583,35 @@ class TestFinding:
         monkeypatch.setattr(passages, "_MOST_TEXT", 10)
         index = _index(("a", [("", "eleven char")]))
         assert index.full
+
+    @pytest.mark.parametrize(
+        ("said", "found", "missing"),
+        [
+            ("农民用河水灌溉农田。", "灌溉", "灌水"),
+            ("水を灌漑に使います。", "灌漑", "漑灌"),
+            ("ดื่มน้ำสะอาดทุกวัน", "น้ำสะอาด", "น้ำทุก"),
+            ("人工智能AI技术", "AI", "A"),
+            ("साफ पानी पिएं", "पानी", "पान"),
+            ("Pimp My Carroc\u0327a", "Carro\u00e7a", "Carro"),
+        ],
+    )
+    def test_languages_that_write_words_differently(
+        self, said: str, found: str, missing: str
+    ) -> None:
+        """Some put no space between words, others hang vowels on a letter."""
+        index = _index(("a", [("0:01", said)]))
+        assert index.find(missing, set(), 5) == ([], 0)
+        passages_, total = index.find(found, set(), 5)
+        assert total == 1 and passages_[0].text == normalize("NFC", said)
+
+    def test_letters_alone_are_not_the_word(self) -> None:
+        index = _index(("a", [("", "पे नी")]))
+        assert index.find("पानी", set(), 5)[1] == 0
+
+    def test_half_a_character_does_not_stop_it(self) -> None:
+        index = _index(("a \ud83d", [("", "well \ud83d water")]))
+        found, total = index.find("water \ud83d", set(), 5)
+        assert total == 1 and "well ? water" == found[0].text
 
     def test_accents_do_not_matter(self) -> None:
         index = _index(("a", [("0:01", "Pimp My Carroça")]))

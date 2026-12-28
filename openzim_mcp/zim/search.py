@@ -1562,6 +1562,7 @@ class _SearchMixin:
             index = self._passage_indexes.get(archive, validated_path, start=start)
             if index is None:
                 return _Added()
+            # Whether it is all there, as of before it was searched.
             complete = index.finished.is_set()
             known = {row["path"] for row in rows}
             found, count = index.find(search_words(query), known, room)
@@ -1585,7 +1586,12 @@ class _SearchMixin:
                 f"{count - len(found)} more talks or documents hold these words. "
                 "Add a word, or ask for more results."
             )
-        if not complete:
+        if complete and index.progress < 1:
+            hints.append(
+                f"Only the first {index.progress:.0%} of the talks and documents here "
+                "could be read, so others may hold these words too."
+            )
+        elif not complete and start:
             hints.append(
                 "The talks and documents in this archive are still being read "
                 f"({index.progress:.0%} done). Search again shortly for more."
