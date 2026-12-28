@@ -96,9 +96,10 @@ silently wrong "what links here" answers.
 
 `zim_metadata` also reports `index_capabilities`
 (`{has_fulltext_index, has_title_index}`). Check it before assuming search
-will work: an archive built without a Xapian index cannot do full-text search
-at all, and says so with a `no_xapian_index` reason rather than returning
-nothing. Title lookup and namespace browsing still work.
+covers the text: an archive built without a Xapian index cannot do full-text
+search at all. A search there matches titles instead and carries a
+`no_xapian_index` reason to say so. Title lookup and namespace browsing work
+as usual.
 
 ## Where to go next
 

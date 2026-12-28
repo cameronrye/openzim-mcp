@@ -38,6 +38,11 @@ from openzim_mcp.exceptions import (
     OpenZimMcpEntryNotFoundError,
     OpenZimMcpValidationError,
 )
+from openzim_mcp.map_entries import (
+    first_lines,
+    may_be_map_entry,
+    render_map_entry,
+)
 from openzim_mcp.meta import attach_meta
 from openzim_mcp.recovery_advice import (
     correct_entry_path,
@@ -551,6 +556,11 @@ class _ContentMixin:
         ) -> Tuple[Any, str]:
             """Resolve via ``ZimOperations`` on the concrete coordinator."""
 
+        def _map_entry_text(
+            self, archive: Archive, path: str, mime_type: str, content: bytes
+        ) -> Optional[str]:
+            """Resolve via ``ZimOperations`` on the concrete coordinator."""
+
         def _resolve_preset_for_open_archive(
             self, archive: Archive, validated_path: Optional[str] = None
         ) -> "Tuple[Optional[ArchivePreset], Optional[str]]":
@@ -624,7 +634,15 @@ class _ContentMixin:
             mime = item.mimetype or ""
             if not mime.startswith(_TEXT_MIME_PREFIX):
                 return f"(Unsupported content type: {mime})"
-            if mime.startswith("text/html"):
+            path = getattr(entry, "path", "") or ""
+            map_text = (
+                render_map_entry(path, mime, bytes(item.content))
+                if may_be_map_entry(path, mime)
+                else None
+            )
+            if map_text is not None:
+                content = map_text
+            elif mime.startswith("text/html"):
                 # Scope to the page's main-content landmark so snippets are
                 # drawn from the article body, not the ZIMIT/warc2zim site
                 # chrome (banner / header nav / footer) wrapping it. With no
@@ -1339,11 +1357,17 @@ class _ContentMixin:
             # strips ZIMIT/warc2zim site chrome from the primary
             # entry-content fetch so get_zim_entry / get_entries match the
             # cleaned bundle tools.
-            content = self.content_processor.process_mime_content(
-                bytes(item.content),
-                content_type,
-                compact=compact,
-                scope_main_content=True,
+            raw = bytes(item.content)
+            map_text = self._map_entry_text(archive, actual_path, content_type, raw)
+            content = (
+                map_text
+                if map_text is not None
+                else self.content_processor.process_mime_content(
+                    raw,
+                    content_type,
+                    compact=compact,
+                    scope_main_content=True,
+                )
             )
         except Exception as e:
             logger.warning(f"Error getting entry content: {e}")
@@ -2272,6 +2296,27 @@ class _ContentMixin:
             entry, entry_path = self._resolve_entry_with_fallback(archive, entry_path)
             item = entry.get_item()
             mime_type = item.mimetype or ""
+
+            map_text = (
+                render_map_entry(
+                    entry_path,
+                    mime_type,
+                    bytes(item.content),
+                    archive.has_entry_by_path,
+                )
+                if may_be_map_entry(entry_path, mime_type)
+                else None
+            )
+            if map_text is not None:
+                map_summary = first_lines(map_text, max_words)
+                return {
+                    "title": entry.title or "Untitled",
+                    "path": entry_path,
+                    "content_type": mime_type,
+                    "summary": map_summary,
+                    "word_count": len(map_summary.split()),
+                    "is_truncated": len(map_summary) < len(map_text),
+                }
 
             if mime_type.startswith("text/html"):
                 # HTML path — build (or reuse) the bundle and slice it.

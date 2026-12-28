@@ -409,6 +409,7 @@ class TestZimOperations:
             patch("openzim_mcp.zim_operations.Query") as mock_query_cls,
         ):
             mock_archive_instance = MagicMock()
+            mock_archive_instance.has_entry_by_path.return_value = False
             mock_archive.return_value.__enter__.return_value = mock_archive_instance
 
             mock_search = MagicMock()

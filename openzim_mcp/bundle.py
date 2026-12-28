@@ -116,7 +116,11 @@ _BUNDLE_KEY_PREFIX = "bundle:v2h"
 # the first.
 # A full filtered page whose remaining candidates are all twins now reports
 # done.
-_RENDER_EPOCH = "r5"
+#
+# r5 -> r6: a map tile and a map archive's place pages are cached as the
+# positions they hold; an r5 entry holds "Unsupported content type" for the
+# first and a viewer's loading screen for the second (#524).
+_RENDER_EPOCH = "r6"
 
 
 def archive_stat_token(validated_path: Any) -> str:
