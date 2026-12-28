@@ -150,7 +150,7 @@ _ASKS_ABOUT = (
 _FOR_WHOM = (
     r",?\s+(?:(?:to|for)\s+an?\s+(?:\w+|\d+)[\s-]+years?[\s-]+olds?"
     r"|to\s+an?\s+(?:child|kid|beginner|layman|layperson)"
-    r"|like\s+i(?:['’]?m|\s+am)\s+(?:an?\s+)?(?:\w+[\s-]*){1,4}"
+    r"|like\s+i(?:['’]?m|\s+am)\s+(?:an?\s+)?\w+(?:[\s-]+\w+){0,3}"
     r"|in\s+(?:simple|plain|layman['’]?s?|easy)\s+(?:english|language|terms|words)"
     r"|in\s+(?:a\s+(?:nutshell|few\s+words|sentence)|brief|detail|short)"
     r"|briefly|step\s+by\s+step)\W*$"
@@ -423,17 +423,23 @@ _TAIL_LEADING_ON_RE = re.compile(r"^on\s+", re.IGNORECASE)
 _OBJECT_DETERMINERS = frozenset({"the", "a", "an", "this", "that"})
 
 
+# These are what they are called: the web page, a front page, data entry.
+_KINDS_OF_PAGE = (
+    r"(?:blank|current|data|definite|double|entire|first|front|full|home|indefinite"
+    r"|landing|last|main|man|new|next|previous|same|title|web|whole)"
+)
 # ``Open the elephant article``: the name comes first. And ``the article about
 # chess``, as part of a longer request.
 _NAME_BEFORE_THE_NOUN = (
     r"^\W*(?:(?:please|(?:can|could|would|will)\s+you)\s+)*"
     r"(?:get|show|read|display|fetch|open)\s+(?:(?:me|us)\s+)?the\s+"
-    r"(?!(?:article|entry|page)\b)(?!.*\b(?:about|for|from|in|of|on|to)\s+(?:the|this)\b)"
+    rf"(?!(?:{_KINDS_OF_PAGE}\s+)?(?:article|entry|page)\b)(?!.*\b(?:about|for|from|in|of|on|to)\s+(?:the|this)\b)"
     r"(\S.*?)\s+(?:article|entry|page)\W*$"
 )
 _THE_PAGE_ON_RE = re.compile(
     r"^(?:the|an?)\s+(?:wiki(?:pedia)?\s+)?(?:article|entry|page)\s+(?:about|called|entitled|named|on|titled)"
-    r"\s+(?P<after>\S.*)$|^(?:the\s+)(?P<before>\S.*?)\s+(?:article|entry|page)$",
+    rf"\s+(?P<after>\S.*)$|^the\s+(?!{_KINDS_OF_PAGE}\s+(?:article|entry|page)$)"
+    r"(?P<before>\S.*?)\s+(?:article|entry|page)$",
     re.IGNORECASE,
 )
 

@@ -73,16 +73,37 @@ _REQUEST = (
 _GREETING_RE = re.compile(
     r"^\W*(?:(?:hi|hello|hey|thanks|thank\s+you|ok|okay|great|good\s+(?:morning"
     r"|afternoon|evening|day)|cool|perfect|sorry|excuse\s+me|yes|no|well|so|right)\b"
-    r"(?:\s+\w+){0,3}?\s*[,.!;:\u2013\u2014-]+\s*)+"
-    rf"(?:(?:now|and|so|then|next)\b[\s,]*)*(?={_REQUEST})",
+    r"(?:\s+\w+){0,3}?\s*[,.!;:\u2013\u2014-]+\s*){1,4}"
+    rf"(?:(?:now|and|so|then|next)\b[\s,]*){{0,3}}(?={_REQUEST})",
     re.IGNORECASE,
 )
-# "Claude, tell me": a name on its own, and what follows is an order. A
-# question may be about the name: "Valletta, where is it".
-_CALLED_BY_NAME_RE = re.compile(
-    r"^\W*\w+\s*,\s*(?=(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you)\s+)*"
-    r"(?:tell|show|give|get|find|explain|describe|define|summari[sz]e)\b)",
+# The same without a comma: "ok so what is a comet".
+_SPOKEN_LEAD_RE = re.compile(
+    rf"^\W*(?:(?:hi|hello|hey|ok|okay|so|well|now|right|and)\s+){{1,3}}(?={_REQUEST})",
     re.IGNORECASE,
+)
+# "Tell me what a volcano is" asks what is a volcano.
+_ASKED_BACKWARDS_RE = re.compile(
+    r"^\W*(?:(?:please|kindly|(?:can|could|would|will)\s+you)\s+){0,3}"
+    r"(?:(?:tell|show)\s+(?:me|us)|explain(?:\s+to\s+(?:me|us))?|do\s+you\s+know"
+    r"|i\s+(?:want|need)\s+to\s+know|i['\u2019]d\s+like\s+to\s+know)"
+    r"\s+(who|what|where)\s+(\S.{0,200}?)\s+(is|are|was|were)[\s?.!]*$",
+    re.IGNORECASE,
+)
+# "Claude, tell me about whales". Any other name is what it is about: "Saturn,
+# tell me about it", and "Paris, tell me about the museums".
+_CALLED_BY_NAME_RE = re.compile(
+    r"^\W*(?:alexa|assistant|bard|bot|buddy|chat\s?gpt|claude|computer|copilot|cortana"
+    r"|dude|folks|gemini|google|gpt|grok|guys|jarvis|llama|mate|mistral|robot|siri)"
+    r"\s*,\s*(?=(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you)\s+){0,3}"
+    r"(?:tell|show|give|get|find|explain|describe|define|summari[sz]e)\s+\w)"
+    r"(?!.*\b(?:it|them|this|that)\W*$)",
+    re.IGNORECASE,
+)
+# What a question may be made of that only opens the talk: "Can you help me?"
+_OPENS_THE_TALK = _SMALL | frozenset(
+    "ask busy hello help here hey hi know listening ok okay please question questions "
+    "quick ready really right something there this today us wait with".split()
 )
 # "I'm doing a school project. Tell me about volcanoes." And "User: ", "Answer
 # this question: ", "According to Wikipedia, ". What is said first may be what
@@ -92,26 +113,35 @@ _SAID_BEFORE_RE = re.compile(
     r"|\W*(?:user|human|question|q|task)\s*:\s*"
     r"|\W*(?:find|use|answer|please|using|based|according)\b[^.!?:]{0,120}:\s+"
     r"|\W*according\s+to\s+[^.!?,]{1,60},\s+)"
-    rf"(?={_REQUEST})(?!.*\b(?:there|it|they|them|this|that|these|those|we|i|our|my)\b)",
+    rf"(?={_REQUEST})(?!.*\b(?:there|its?|they|them|their|this|that"
+    r"|these|those|we|i|our|my|he|him|his|she|hers?)\b)",
     re.IGNORECASE | re.DOTALL,
 )
 _TELL_ME_WHO_RE = re.compile(
-    r"^\W*(?:(?:please|kindly|(?:can|could|would|will)\s+you)\s+)*"
+    r"^\W*(?:(?:please|kindly|(?:can|could|would|will)\s+you)\s+){0,3}"
     r"(?:tell|show)\s+(?:me|us)\s+(?=(?:who|what|when|where|why|how|which)\s)",
     re.IGNORECASE,
 )
 
 
+_ASKS_NOW_RE = re.compile(rf"\s+(?={_REQUEST})", re.IGNORECASE)
+
+
 def without_a_greeting(query: str) -> str:
     """``query`` from where the request begins.
 
-    "Thanks! Now tell me about Saturn" is about Saturn, and "tell me who
-    invented the telephone" asks who did.
+    "Thanks! Now tell me about Saturn" is about Saturn, as is "Can you help me?
+    What is Saturn?", and "tell me who invented the telephone" asks who did.
     """
-    leads = (_GREETING_RE, _SAID_BEFORE_RE, _CALLED_BY_NAME_RE, _TELL_ME_WHO_RE)
+    first, _, rest = query.partition("?")
+    said = {_plain(word) for word in first.split()}
+    if said <= _OPENS_THE_TALK and _ASKS_NOW_RE.match(rest):
+        query = rest.strip()
+    leads = (_GREETING_RE, _SPOKEN_LEAD_RE, _SAID_BEFORE_RE, _CALLED_BY_NAME_RE)
     for lead in leads:
         query = lead.sub("", query, count=1)
-    return query
+    query = _ASKED_BACKWARDS_RE.sub(r"\1 \3 \2", query)
+    return _TELL_ME_WHO_RE.sub("", query, count=1)
 
 
 def _plain(word: str) -> str:

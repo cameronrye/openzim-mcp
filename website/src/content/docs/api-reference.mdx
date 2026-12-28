@@ -185,11 +185,14 @@ From `wikivoyage_en_europe.zim`, the best match of 15 archives. Also in
   four archives to choose from, marked as archive content like any other result.
 - An archive is only called the best match when it fits well, or far better than the
   others.
+- When the best page there is covers only a part of what you asked, the answer says
+  which: "rain barrel" gets the page on rain, and is told so.
 - A request for a page by name (`summary of`, `get article`, `show structure of`,
   `links in` and the like) goes to an archive that has the page. If none has, the
   answer says so.
-- A request about an archive itself, such as `list namespaces`, still needs
-  `zim_file_path`. Without it, you get **No ZIM File Specified** and the names.
+- A request about an archive itself, such as `list namespaces`, still has to say
+  which: set `zim_file_path`, or ask `how many articles are in simplewiki.zim`.
+  Otherwise you get **No ZIM File Specified** and the names.
 - When there is no time to look into all of them, the answer says how many it did.
 - A `cursor` goes back to the archive it came from.
 
@@ -524,7 +527,8 @@ What these answers cannot do:
 
 - Directions are worked out from the roads drawn on the map. It has no turn restrictions, speed limits, traffic or closures, so treat them as a good guess and follow the signs.
 - In the middle of a drive longer than about 10 km, only the larger roads are read, from tiles that do not say which are one-way or which are bridges. A street can be missing there, or a turn too many.
-- The server does not know where you are, so `near me` is answered with a request for a place.
+- The server does not know where you are, so `cafes near me` and `where is the nearest hospital` are answered with a request for a place.
+- When two places share a name, say what yours is in or near: `Rabat, Gozo`.
 - `in` a town means near its centre, not inside its boundary.
 - A map lists only what OpenStreetMap has and the archive kept, so "none on this map" does not prove that there are none.
 

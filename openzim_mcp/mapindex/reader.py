@@ -123,12 +123,13 @@ class MapIndex:
         limit: int = _MAX_FOUND,
         near: Optional[Tuple[float, float]] = None,
         parts_too: bool = False,
+        whole: bool = False,
     ) -> List[IndexedFeature]:
         """What is called ``name``, towns first, or the nearest to a point.
 
         Part of a name counts when nothing has the whole of it, or after what
-        has with ``parts_too``. The last word may be unfinished when nothing has
-        it as it stands.
+        has with ``parts_too``, but never with ``whole``. The last word may be
+        unfinished when nothing has it as it stands.
         """
         folded = fold_name(name[:1_000])
         words = list(dict.fromkeys(folded.split()))
@@ -152,7 +153,7 @@ class MapIndex:
                 _with_words(words, unfinished=True),
             )
         ):
-            if kept and not (parts_too and level == 1):
+            if (kept and not (parts_too and level == 1)) or (whole and level):
                 break
             found = self._features(
                 f"SELECT f.id, {_COLUMNS} FROM features f "  # nosec B608

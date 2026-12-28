@@ -128,6 +128,25 @@ class _DisambiguationMixin:
             return canonicals[0]
         return None
 
+    @staticmethod
+    def _without_shorter_names(
+        topic: str, matches: List[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        """``matches`` without "Vitamin", when "vitamin a" has a page of its own."""
+
+        def words(text: Any) -> List[str]:
+            return re.findall(r"\w+", str(text or "").lower())
+
+        wanted = words(topic)
+        if not any(words(match.get("title")) == wanted for match in matches):
+            return matches
+        return [
+            match
+            for match in matches
+            if len(title := words(match.get("title"))) >= len(wanted)
+            or title != wanted[: len(title)]
+        ]
+
     @classmethod
     def _auto_pick_canonical_over_extends_topic(
         cls,

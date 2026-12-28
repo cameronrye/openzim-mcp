@@ -49,6 +49,7 @@ from openzim_mcp.map_questions import (
     parse_map_question,
 )
 from openzim_mcp.pagination import archive_identity
+from openzim_mcp.question_words import search_words
 from openzim_mcp.title_promotion import only_small_words, singular_forms
 from openzim_mcp.zim.maps import is_map
 
@@ -134,8 +135,12 @@ def _titled(archive: Archive, text: str, most: int) -> List[str]:
     return list(search.getResults(0, most))
 
 
-def _best_pages(archive: Archive, text: str) -> Tuple[List[Page], int]:
-    """An archive's best pages for ``text``, and how many hold its words."""
+def _best_pages(archive: Archive, text: str, name: str = "") -> Tuple[List[Page], int]:
+    """An archive's best pages for ``text``, and how many hold its words.
+
+    ``name`` is what was asked with its small words: "Will Smith" is about "Smith",
+    but there is a page called just that.
+    """
     paths: List[str] = []
     matches = 0
     if archive.has_fulltext_index:
@@ -144,7 +149,10 @@ def _best_pages(archive: Archive, text: str) -> Tuple[List[Page], int]:
         )
         matches = search.getEstimatedMatches()
         paths += search.getResults(0, _BY_TEXT)
-    return _pages(archive, paths + _titled(archive, text, _BY_TITLE)), matches
+    paths += _titled(archive, text, _BY_TITLE)
+    if name and name != text:
+        paths += _titled(archive, name, _BY_TITLE)
+    return _pages(archive, paths), matches
 
 
 def _named_after_part(archive: Archive, text: str, query: str) -> List[Tuple[int, str]]:
@@ -278,7 +286,7 @@ class _LibraryMixin:
         """How well the pages of one archive fit ``query``."""
         text = subject(query)
         instead = ""
-        pages, matches = _best_pages(archive, text)
+        pages, matches = _best_pages(archive, text, search_words(query))
         if not pages:
             rest = without_its_name(text, about)
             if rest and rest != text:
@@ -370,7 +378,8 @@ class _LibraryMixin:
                     if share > 0.5 or (share == 0.5 and at == 0):
                         size = math.log1p(archive.article_count) / 100
                         score = share + size
-                        return Fit(str(path), score, (page,), instead=page.title)
+                        fit = Fit(str(path), score, (page,), instead=page.title)
+                        return fit._replace(part="" if share > 0.5 else page.title)
             return None
 
         return self._each_archive(look)

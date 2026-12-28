@@ -24,6 +24,7 @@ from typing import (
 )
 
 from openzim_mcp.question_words import names_in, search_words
+from openzim_mcp.text_utils import strip_site_suffix
 
 # On nearly every page, or about the asking: they do not say what it is about.
 _SMALL = frozenset(
@@ -45,8 +46,11 @@ _ASKS_MEANING = re.compile(
 _ASKS_WHAT_IT_MEANS = re.compile(
     rf"what\s+(?:does|do|did)\s+{_THE_WORD}(?P<word>(?!it\s)\S.*?)\s+mean"
     rf"|{_WHAT_IS}meant\s+by\s+{_THE_WORD}(?P<by>\S.*)"
-    # "Generous definition", as one types it into a search field.
-    r"|(?!what\b|the\b|an?\b|by\b)(?P<bare>\S.*?)\s+(?:definition|meaning)",
+    # "Generous definition", as one types it into a search field. A television has
+    # standard definition, and "Man's Search for Meaning" is a book.
+    r"|(?!what\b|the\b|an?\b|by\b|(?:high|low|standard)\s+definition\b)"
+    r"(?P<bare>\S.*?)(?:['\u2019]s)?(?<!\b(?:by|in|of))(?<!\bfor)"
+    r"\s+(?:definition|meaning)",
     re.IGNORECASE,
 )
 _ASKS_WHAT_THERE_IS = re.compile(
@@ -115,6 +119,8 @@ class Fit(NamedTuple):
     whole: bool = False
     # What to look for in it, when that is not what was typed.
     instead: str = ""
+    # The title of its best page, when that is only about a part of what was asked.
+    part: str = ""
 
 
 class Fits(List[Fit]):
@@ -168,6 +174,12 @@ class About(NamedTuple):
         return f"{said or 'No title'} ({', '.join([*told, size])})"
 
 
+# "Smith" has all the words of "Will Smith" that count, and is not the same name.
+_CALLED_LESS = 0.8
+_CALLED_MORE = 0.9
+_LEADING_ARTICLE = re.compile(r"^\W*(?:an?|the)\s+", re.IGNORECASE)
+
+
 def _stem(word: str) -> str:
     """``word`` without its ending, so that "recipes" and "recipe" are one.
 
@@ -198,6 +210,13 @@ def share_said(query_words: Sequence[str], title: str) -> float:
     """How much of ``query_words``, from ``subject_words``, a title says."""
     said = {_stem(word) for word in _words(title)}
     return sum(word in said for word in query_words) / (len(query_words) or 1)
+
+
+def is_called(title: str, name: str) -> bool:
+    """Whether a page is called ``name``: "Let It Be (song)" is "Let It Be"."""
+    title = re.sub(r"\s\([^()]*\)$", "", title)
+    said, wanted = (_words(_LEADING_ARTICLE.sub("", text)) for text in (title, name))
+    return said == wanted
 
 
 def term_asked(query: str) -> Optional[str]:
@@ -289,13 +308,25 @@ def fit(
     titles = [{_stem(word) for word in _words(page.title)} for page in pages]
     # " | Based Cooking", on every page there is, says nothing about this one.
     on_all = set.intersection(*titles) - set(asked) if len(titles) > 3 else set()
+    name = search_words(query)
+    has_small_words = len(_words(_LEADING_ARTICLE.sub("", name))) > len(asked)
     ranked = []
+    exact = False
     for at, title in enumerate(titles):
         held = sum(word in title for word in asked)
         share = held / len(asked)
         # Of two titles that say it, the one that says little else is closer.
-        spare = held / (len(title - on_all) or 1)
-        worth = share * (0.7 + 0.3 * min(spare, 1.0))
+        spare = min(held / (len(title - on_all) or 1), 1.0)
+        called = pages[at].title
+        if is_called(called, name) or is_called(called, query):
+            spare = 1.0
+        elif is_called(strip_site_suffix(called), name):
+            # "Diabetes | Type 1 Diabetes | Type 2 Diabetes | MedlinePlus"
+            spare = max(spare, _CALLED_MORE)
+        elif has_small_words:
+            spare = min(spare, _CALLED_LESS)
+        exact = exact or (share >= 1 and spare >= 1)
+        worth = share * (0.7 + 0.3 * spare)
         ranked.append((worth * (0.85 if pages[at].other else 1), -at, share))
     ranked.sort(reverse=True)
     best = ranked[0][0]
@@ -303,7 +334,7 @@ def fit(
     common = min(math.log1p(matches) / math.log1p(max(about.articles, 1)), 1.0)
     score = 2 * best + named + 0.4 * common
     whole = any(share >= 1 for _, _, share in ranked)
-    if whole:
+    if exact:
         # Of two that have a page of that name, the larger archive says more.
         score += _FOR_ITS_SIZE * math.log1p(about.articles)
     if about.dictionary:
@@ -383,6 +414,11 @@ def introduction(chosen: str, fits: Fits, archives: Sequence[str]) -> str:
     name = _name_of(chosen, archives)
     looked = f"the first {fits.looked_at} of " if fits.looked_at else ""
     text = f"From `{name}`, the best match of {looked}{len(archives)} archives."
+    if first and first.part:
+        text = (
+            f"No page in {looked or 'the '}{len(archives)} archives is plainly about "
+            f"all of this. `{name}` has one on a part: {_shown(first.part)}."
+        )
     if others:
         also = [
             f"`{_name_of(found.archive, archives)}`"

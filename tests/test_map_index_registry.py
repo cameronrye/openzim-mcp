@@ -178,6 +178,46 @@ def test_one_question_waits_once(
     done.set()
 
 
+def test_the_next_question_waits_as_well(
+    archive: Path, indexes: MapIndexes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whoever only took a look did not wait, and another map has its own wait."""
+    go = threading.Event()
+    real = MapIndex.in_memory
+
+    def slow(archive: Any) -> MapIndex:
+        go.wait(10)
+        return real(archive)
+
+    monkeypatch.setattr(MapIndex, "in_memory", staticmethod(slow))
+    monkeypatch.setattr(registry, "MAX_WAIT_S", 0.01)
+    assert indexes.get(Archive(archive), archive).status == "building"
+    other = _write_map(archive.parent / "other.zim")
+    monkeypatch.setattr(registry, "SAME_QUESTION_S", 60.0)
+    monkeypatch.setattr(registry, "MAX_WAIT_S", 10)
+    threading.Timer(0.2, go.set).start()
+    assert indexes.get(Archive(other), other).status == "ready"
+
+
+def test_a_look_is_no_wait(
+    archive: Path, indexes: MapIndexes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits: List[float] = []
+    go = threading.Event()
+    monkeypatch.setattr(MapIndex, "in_memory", staticmethod(lambda _a: go.wait(10)))
+    monkeypatch.setattr(registry, "MAX_WAIT_S", 0)
+    monkeypatch.setattr(registry, "SAME_QUESTION_S", 0.0)
+    indexes.get(Archive(archive), archive)
+    monkeypatch.setattr(registry, "SAME_QUESTION_S", 60.0)
+    monkeypatch.setattr(registry, "MAX_WAIT_S", 7)
+    indexes._gave_up.clear()
+    monkeypatch.setattr(registry, "wait", lambda _builds, most: waits.append(most))
+    indexes.get(Archive(archive), archive, start=False)
+    indexes.get(Archive(archive), archive)
+    assert waits == [0, 7]
+    go.set()
+
+
 def test_a_build_that_fails_is_not_tried_on_every_question(
     archive: Path, indexes: MapIndexes, monkeypatch: pytest.MonkeyPatch
 ) -> None:

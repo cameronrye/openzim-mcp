@@ -50,7 +50,7 @@ class MapIndexes:
         """Start with none."""
         self._builds: OrderedDict[Tuple[str, str], Future[MapIndex]] = OrderedDict()
         self._failed: Dict[Tuple[str, str], float] = {}
-        self._gave_up = -math.inf
+        self._gave_up: Dict[Tuple[str, str], float] = {}
         self._lock = threading.Lock()
         # One at a time: a build keeps a processor busy and takes memory.
         self._worker = _DaemonExecutor(1, "map-index")
@@ -80,10 +80,12 @@ class MapIndexes:
                 self._builds[key] = build
                 self._drop_oldest()
             self._builds.move_to_end(key)
-        waited = time.monotonic() - self._gave_up < SAME_QUESTION_S
-        wait([build], MAX_WAIT_S if start and not waited else 0)
+        gave_up_at = self._gave_up.get(key, -math.inf)
+        patient = start and time.monotonic() - gave_up_at >= SAME_QUESTION_S
+        wait([build], MAX_WAIT_S if patient else 0)
         if not build.done():
-            self._gave_up = time.monotonic()
+            if patient:
+                self._gave_up = {key: time.monotonic()}
             return IndexState(None, "building")
         error = build.exception()
         if isinstance(error, TooMuchToIndexError):

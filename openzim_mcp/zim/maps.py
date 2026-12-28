@@ -11,6 +11,7 @@ here as they do in the other mixins.
 import json
 import logging
 import math
+import re
 import zlib
 from functools import partial
 from pathlib import Path
@@ -84,6 +85,11 @@ _MAX_UNPACKED_LABELS = 60_000_000
 _MAX_PLACES = 10
 _MAX_SIMILAR = 3
 _WHICHEVER = frozenset({"a", "an", "closest", "nearest", "the"})
+_NEAREST_RE = re.compile(
+    r"(?:the\s+)?(?:nearest|closest)\s(?!.*(?:,|\bin\b|\bto\b))", re.IGNORECASE
+)
+_NAMED_AFTER_OTHERS = frozenset({"bus stop", "street"})
+_LINKS_A_NAME = frozenset("by da de del di du of ta tal to van von".split())
 # Where somebody is, which nothing here knows.
 _WHERE_I_AM = frozenset(
     "current location|here|me|my current location|my home|my hotel|my house"
@@ -95,6 +101,7 @@ _MAX_ON_PAGE = 100
 # for a town at the end of.
 _IN_TOWN_M = 15_000
 _MAX_PLACE_WORDS = 8
+_MAX_AREAS = 3
 _MAX_FROM_LABEL_M = 12_000
 # Places in a list, or steps on the way.
 _DEFAULT_ROWS = {"in": 20, "near": 20, "route": 50}
@@ -354,6 +361,78 @@ class _Lookup:
         return note.strip()
 
 
+class _Finder:
+    """Finds what has a name on one map. Reads the labels of its towns once."""
+
+    def __init__(self, archive: Archive, bounds: _Bounds, lookup: _Lookup) -> None:
+        self._archive = archive
+        self._bounds = bounds
+        self._lookup = lookup
+        self._labels: Optional[List[Tuple[_Tile, bytes]]] = None
+
+    def area(self, name: str) -> Optional[NamedPlace]:
+        """The town, island or country that a place was said to be in.
+
+        The first that is known of "Sliema, Malta, Europe".
+        """
+        for part in name.split(",", _MAX_AREAS)[:_MAX_AREAS]:
+            places = self.called(part, None) if fold_name(part) else []
+            if places:
+                return places[0]
+        return None
+
+    def called(self, name: str, area: Optional[NamedPlace]) -> List[NamedPlace]:
+        """What has exactly that name. A page or a label is found without waiting."""
+        places = _place_pages(self._archive, name)
+        if not places and not self._lookup.if_ready():
+            if self._labels is None:
+                self._labels = _label_tiles(self._archive, self._bounds)
+            places = places_named(name, self._labels)
+        if area is None:
+            # Victoria is also called Rabat, and there is a town called just that.
+            wanted = fold_name(name)
+            places.sort(key=lambda place: wanted not in _folded_labels(place))
+            settled = bool(places) and wanted in _folded_labels(places[0])
+        else:
+            # A country is named by its middle, so what is in it may be far off.
+            settled = bool(places) and (
+                area.kind not in TOWN_CLASSES or bool(_close_to(area, places))
+            )
+        if settled:
+            return places
+        near = area.point if area else None
+        return _in_index(self._lookup, name, whole=True, near=near) or places
+
+
+def _folded_labels(place: Union[NamedPlace, IndexedFeature]) -> List[str]:
+    return [fold_name(label) for label in place.label.split(" / ")]
+
+
+def _close_to(area: NamedPlace, places: List[NamedPlace]) -> List[NamedPlace]:
+    """Those of ``places`` that are in a town or on a small island."""
+    ordered = sorted(places, key=lambda place: metres_between(place, area))
+    return [place for place in ordered if metres_between(place, area) <= _IN_TOWN_M]
+
+
+def _in_area(places: List[NamedPlace], area: NamedPlace) -> List[NamedPlace]:
+    """``places`` from the nearest to the ``area`` they were said to be in.
+
+    Those far from it are left out, unless they all are, or it is a country. A
+    town goes first then: "Lusaka, Zambia" is not the inn of that name in the
+    middle of the country.
+    """
+    close = _close_to(area, places) if area.kind in TOWN_CLASSES else []
+    if close:
+        return close
+    return sorted(
+        places,
+        key=lambda place: (
+            place.kind not in TOWN_CLASSES,
+            metres_between(place, area),
+        ),
+    )
+
+
 def _find_places(
     archive: Archive,
     bounds: _Bounds,
@@ -372,6 +451,7 @@ def _find_places(
     point = parse_coordinates(name)
     if point:
         return [NamedPlace("", "", *point)]
+    finder = _Finder(archive, bounds, lookup)
     whole = [(name, "")]
     if name.lower().startswith("the "):
         whole.append((name[4:], ""))
@@ -379,34 +459,19 @@ def _find_places(
     parts = [
         tuple(name.split(mark, 1)) for mark in (",", " in ") if mark in name.strip(", ")
     ]
-    labels: Optional[List[Tuple[_Tile, bytes]]] = None
-    for candidate, town_name in [*whole, *parts]:
+    for candidate, area_name in [*whole, *parts]:
         if not fold_name(candidate):
             continue
-        town = None
-        if town_name:
-            towns = _find_places(archive, bounds, town_name, lookup)
-            town = next((t for t in towns if t.kind in TOWN_CLASSES), None) or next(
-                iter(towns), None
-            )
-        places = _place_pages(archive, candidate)
-        if not places and not lookup.if_ready():
-            if labels is None:
-                labels = _label_tiles(archive, bounds)
-            places = places_named(candidate, labels)
-        if not places:
-            near = town.point if town else None
-            places = _in_index(lookup, candidate, whole=True, near=near)
+        area = finder.area(area_name)
+        places = finder.called(candidate, area)
         if not places:
             places = _nearest_of_a_kind(lookup, candidate, around or bounds.middle)
             places = places if loosely else places[:1]
         # "Valletta, Malta" is a town, not the "Law Courts of Valletta, Malta".
-        if not places and (town_name or not parts):
-            places = _named_in_part(lookup, candidate, town, loosely=loosely)
-        if places and town:
-            places = _nearest_to(places, town)
+        if not places and (area_name or not parts):
+            places = _named_in_part(lookup, candidate, area, loosely=loosely)
         if places:
-            return places
+            return _in_area(places, area) if area else places
     # "High Street Sliema", with nothing to show where the town begins.
     words = name.split()
     if 1 < len(words) <= _MAX_PLACE_WORDS and lookup.wait():
@@ -421,7 +486,7 @@ def _find_places(
             street = " ".join(words[:at])
             places = _in_index(lookup, street, near=towns[0].point)
             if places:
-                return _nearest_to(places, towns[0])
+                return _in_area(places, towns[0])
     return []
 
 
@@ -453,6 +518,14 @@ def _as_place(map_index: MapIndex, found: IndexedFeature) -> NamedPlace:
     return NamedPlace(label, found.kind, found.lat, found.lon, near)
 
 
+def _is_the_name_in(word: str, label: List[str]) -> bool:
+    """Whether ``word`` is what others would call something of a longer name."""
+    if word not in label:
+        return False
+    at = label.index(word)
+    return not at or label[at - 1] not in _LINKS_A_NAME
+
+
 def _named_in_part(
     lookup: _Lookup, name: str, town: Optional[NamedPlace], *, loosely: bool
 ) -> List[NamedPlace]:
@@ -461,20 +534,26 @@ def _named_in_part(
     wanted = fold_name(name).removeprefix("the ")
     if loosely or " " in wanted:
         return places
-    # "Hilton" is the Hilton Hotel, and Rome neither a street nor a saint.
+    # "Hypogeum" is a museum with a longer name. Rome is no street or bus stop,
+    # and "Lawrence of Rome" is a saint.
     meant = [
         place
         for place in places
         if place.kind in TOWN_CLASSES
-        or place.kind != "street"
+        or place.kind not in _NAMED_AFTER_OTHERS
         and any(
-            fold_name(label).startswith(f"{wanted} ")
-            for label in place.label.split(" / ")
+            _is_the_name_in(wanted, label.split()) for label in _folded_labels(place)
         )
     ]
     if not meant:
         lookup.similar = places[:_MAX_SIMILAR]
-    return meant
+    # "Spinola Bay" goes by that more often than "Ferry Terminal Spinola" does.
+    return sorted(
+        meant,
+        key=lambda place: not any(
+            label.startswith(wanted) for label in _folded_labels(place)
+        ),
+    )
 
 
 def _is_surely(name: str, places: List[NamedPlace]) -> bool:
@@ -483,12 +562,12 @@ def _is_surely(name: str, places: List[NamedPlace]) -> bool:
     A map has a butcher called London and a street called after Rome. Its towns,
     a kind of place ("the airport") and a whole name of several words are meant.
     """
-    wanted = fold_name(name).removeprefix("the ")
-    if is_kind(wanted):
+    said = fold_name(name)
+    wanted = said.removeprefix("the ")
+    # "The aquarium" is one, whatever it is called in full.
+    if is_kind(wanted) or (said != wanted and wanted in places[0].kind.split()):
         return True
-    called = [
-        place for place in places if wanted in map(fold_name, place.label.split(" / "))
-    ]
+    called = [place for place in places if wanted in _folded_labels(place)]
     return any(" " in wanted or place.kind in TOWN_CLASSES for place in called)
 
 
@@ -501,15 +580,17 @@ def _in_index(
 ) -> List[NamedPlace]:
     """What the index has by that name; with ``whole``, by exactly that name.
 
-    The nearest to a point first, if there is one.
+    In any language: Gozo has a town that is Victoria, and Rabat to those there.
+    What has the name on its label goes before that, and otherwise the nearest to
+    a point, if there is one.
     """
     map_index = lookup.wait()
     if map_index is None:
         return []
     kept: List[NamedPlace] = []
-    for found in map_index.named(name, near=near):
-        if whole and fold_name(name) not in map(fold_name, found.label.split(" / ")):
-            continue
+    has_it = map_index.named(name, near=near, whole=whole)
+    has_it.sort(key=lambda found: fold_name(name) not in _folded_labels(found))
+    for found in has_it:
         # A town has a label and a node; a chain has branches streets apart.
         apart = 100 if found.layer == "poi" else 1_000
         place = NamedPlace(found.label, found.kind, found.lat, found.lon)
@@ -528,17 +609,6 @@ def _in_index(
             place = place._replace(near=map_index.town_near(found.lat, found.lon))
         kept.append(place)
     return kept
-
-
-def _nearest_to(places: List[NamedPlace], town: NamedPlace) -> List[NamedPlace]:
-    """``places`` from the nearest to the town they were said to be in.
-
-    Those far from it are left out, unless they all are: a country is named by
-    its middle.
-    """
-    ordered = sorted(places, key=lambda place: metres_between(place, town))
-    close = [p for p in ordered if metres_between(p, town) <= _IN_TOWN_M]
-    return close or ordered
 
 
 class MapMatches(NamedTuple):
@@ -700,11 +770,13 @@ class _MapMixin:
             if unknown:
                 return unknown
             lookup = _Lookup(self._map_indexes, archive, path)
-            for reading in question.readings:
-                starts, places = _both_ends(archive, bounds, reading, lookup)
-                if starts and places:
-                    question = reading
-                    break
+            starts, places = _both_ends(archive, bounds, question, lookup)
+            if not (starts and places):
+                for reading in question.readings[1:]:
+                    ends = _both_ends(archive, bounds, reading, lookup)
+                    if all(ends):
+                        question, (starts, places) = reading, ends
+                        break
             if not (places and starts):
                 # An article may still answer it, when there are any to search.
                 # None gives directions.
@@ -772,6 +844,8 @@ class _MapMixin:
         bounds = _map_bounds(archive)
         if bounds is None:
             return None
+        if _where_nobody_knows(question):
+            return []
         lookup = _Lookup(self._map_indexes, archive, path, start=wait)
         names = [question.place]
         if question.ask in ("far", "route") and question.what:
@@ -938,7 +1012,10 @@ def _where_nobody_knows(question: MapQuestion) -> str:
     names = [question.place]
     if question.ask in ("far", "route"):
         names.append(question.what)
-    if not any(fold_name(name) in _WHERE_I_AM for name in names):
+    # "Where is the nearest hospital" leaves out what it is the nearest to.
+    of_what = question.ask == "where" and _NEAREST_RE.match(question.place)
+    unknown = _WHERE_I_AM - ({"us"} if question.ask == "where" else set())
+    if not (of_what or any(fold_name(name) in unknown for name in names)):
         return ""
     return (
         "This server does not know where you are. Ask again with the name of a town, "

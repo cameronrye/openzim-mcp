@@ -60,7 +60,7 @@ from .map_questions import parse_map_question
 from .meta import build_meta, format_footer, remeasure
 from .onboarding import acquisition_hint_markdown
 from .pagination import archive_identity
-from .question_words import without_a_greeting
+from .question_words import search_words, without_a_greeting
 from .rerank import _INFO_LEVEL_TELEMETRY_EVENTS, _RERANK_STATE_VAR, _RerankMixin
 from .responses import ToolErrorPayload, tool_error
 from .security import sanitize_context_for_error, sanitize_control_chars
@@ -254,6 +254,12 @@ _MOST_OF_A_BUDGET_FOR_A_LEAD = 5
 _IN_AN_ARCHIVE = re.compile(
     r"(?:^|\s)(?:in|inside|from|using|within)\s+(?:the\s+)?(?P<file>[\w.\-]+\.zim)"
     r"(?:\s+(?:archive|file))?(?=$|[\s,:?.!])\s*[,:]?",
+    re.IGNORECASE,
+)
+# What is left of "how many articles are in simple.zim", and the like.
+_ASKS_OF_THE_FILE = re.compile(
+    r"(?:(?:get|show|give\s+me|read|what\s+is)\s+)?(?:the\s+)?metadata"
+    r"|(?:how\s+many|what)\s+(?:articles|entries|pages)\s+are(?:\s+there)?[\s?.]*",
     re.IGNORECASE,
 )
 # "What's Love Got to Do with It" is a song before it is a question.
@@ -3872,9 +3878,11 @@ class SimpleToolsHandler(
         # Sweep follow-up: the canonical variant refuses a
         # ``Foo_(disambiguation)`` twin at rank 1, so the splice still
         # probes for (and promotes) the canonical ``Foo``.
-        if is_strong_canonical_title_match(search_query, top_path, top_title):
+        # "Where is Valletta" asks for the page of that name.
+        named = search_words(search_query).rstrip("?!. ")
+        if is_strong_canonical_title_match(named, top_path, top_title):
             return payload
-        promoted = find_title_match(self.zim_operations, zim_file_path, search_query)
+        promoted = find_title_match(self.zim_operations, zim_file_path, named)
         if promoted is None:
             return payload
         promoted_path = promoted["path"]
@@ -4533,6 +4541,13 @@ class SimpleToolsHandler(
         # multiple token-equality matches (e.g. ``Apollo`` AND
         # ``Apollo (disambiguation)``), so this rule sees more than
         # one canonical and returns None to let the disambig render.
+        if canonical_match is None:
+            named = self._without_shorter_names(
+                topic, cast(List[Dict[str, Any]], strong_matches)
+            )
+            if len(named) == 1 < len(strong_matches):
+                canonical_match = named[0]
+            strong_matches = named
         if canonical_match is None:
             canonical_match = self._auto_pick_canonical_over_extends_topic(
                 topic, cast(List[Dict[str, Any]], strong_matches)
@@ -5872,6 +5887,8 @@ class SimpleToolsHandler(
             return query, None
         rest = " ".join((query[: named.start()], query[named.end() :])).strip()
         rest = without_a_greeting(rest)
+        if _ASKS_OF_THE_FILE.fullmatch(rest):
+            rest = f"metadata for {named['file']}"
         return (rest, path) if rest else (query, None)
 
     def _apply_search_archive_hint(

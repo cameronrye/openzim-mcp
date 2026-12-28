@@ -437,7 +437,7 @@ _KINDS: Dict[str, str] = {
     "grocery store": "grocery supermarket convenience greengrocer",
     "gym": "fitness_centre sports_centre gym",
     "hardware store": "hardware doityourself",
-    "hill": "@mountain_peak",
+    "hill": "@mountain_peak !arete !cliff !ridge !saddle",
     # Tiles count clinics among them, down to a place for vaccinations.
     "hospital": "hospital !clinic !doctors !nursing_home",
     "hotel": "hotel",
@@ -448,14 +448,14 @@ _KINDS: Dict[str, str] = {
     "mechanic": "car_repair",
     "metro station": "subway subway_entrance",
     "mosque": "muslim mosque",
-    "mountain": "@mountain_peak",
+    "mountain": "@mountain_peak !arete !cliff !ridge !saddle",
     "mountain hut": "alpine_hut wilderness_hut",
     "movie theater": "cinema",
     "neighborhood": "suburb quarter neighbourhood",
     "neighbourhood": "suburb quarter neighbourhood",
     "off licence": "alcohol alcohol_shop wine",
     "park": "@park park",
-    "peak": "@mountain_peak",
+    "peak": "@mountain_peak !arete !cliff !ridge !saddle",
     "pet shop": "pet",
     "petrol station": "fuel gas_station !charging_station",
     "pharmacy": "pharmacy chemist",
@@ -566,7 +566,7 @@ class _Wanted(NamedTuple):
                 fold_name(_kind(feature))
             )
         if feature.layer in self.layers:
-            return bool(label)
+            return bool(label) and feature.tags.get("class") not in self.without
         if not self.tags:
             return bool(label) and not self.layers
         if feature.tags.get("subclass") in self.without:

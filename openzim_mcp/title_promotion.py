@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from openzim_mcp.text_utils import strip_site_suffix
 
@@ -1370,6 +1370,17 @@ def accept_tail_promotion(
     return passes_z4(promoted, topic, title_probe)
 
 
+_ARTICLES = frozenset({"a", "an", "the"})
+
+
+def _only_says_which(tokens: Sequence[str]) -> bool:
+    """Whether the number at the end is not what is asked about.
+
+    It is in "the number 7" and "the year 1984".
+    """
+    return tokens[-2] not in {"number", "year"}
+
+
 def iter_query_tails(
     query: str,
     *,
@@ -1418,13 +1429,19 @@ def iter_query_tails(
     tokens = _TAIL_TOKEN_RE.findall(query.lower())
     if not tokens:
         return
+    # "What is a fact" is about "a fact", and there is no more to it than "fact".
+    whole = len(tokens)
+    while whole > 1 and tokens[-whole] in _ARTICLES:
+        whole -= 1
     upper = min(max_len, len(tokens))
     lower = max(1, min_len)
     for tail_len in range(upper, lower - 1, -1):
         tail = " ".join(tokens[-tail_len:])
         # "A" and "Is" are pages too, but never what a longer request is about.
         # And "1066" after a name only says which: it comes last of all.
-        if tail_len == len(tokens) or not (only_small_words(tail) or tail.isdigit()):
+        if tail_len >= whole or not (
+            only_small_words(tail) or (tail.isdigit() and _only_says_which(tokens))
+        ):
             yield tail
 
 
@@ -1485,7 +1502,9 @@ def iter_query_windows(
         # so we skip it here.
         for start in range(n - window_len):
             window = " ".join(tokens[start : start + window_len])
-            if not (only_small_words(window) or window.isdigit()):
+            # "B" says as little about "B-52" as "52" does.
+            is_half = len(window) == 1 and tokens[start + 1].isdigit()
+            if not (is_half or only_small_words(window) or window.isdigit()):
                 yield window
-    if min_len <= 1 and tokens[-1].isdigit():
+    if min_len <= 1 and tokens[-1].isdigit() and len(tokens[-2]) > 1:
         yield tokens[-1]

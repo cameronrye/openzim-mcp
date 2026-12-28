@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -22,6 +23,8 @@ from openzim_mcp.map_questions import (
 from openzim_mcp.mapindex import registry
 from openzim_mcp.mapindex.reader import MapIndex
 from openzim_mcp.simple_tools import SimpleToolsHandler
+from openzim_mcp.zim.archive import zim_archive
+from openzim_mcp.zim.maps import _where_nobody_knows
 from openzim_mcp.zim_operations import ZimOperations
 
 from ._map_archive_helpers import (
@@ -81,6 +84,27 @@ def _rows() -> List[Tuple[str, str, str, Any]]:
         name="Harbour International",
         **{"class": "international"},
     )
+    add("place", *VICTORIA, name="Victoria", name_xx="Oldtown", **{"class": "town"})
+    add("place", 46.501, 15.0005, name="Oldtown", **{"class": "suburb"})
+    add("mountain_peak", 46.531, 15.012, name="Steep Cliffs", **{"class": "cliff"})
+    add("place", 46.9, 15.1, far=True, name="Farland", **{"class": "country"})
+    add("place", 46.2, 14.7, name="Lusk", **{"class": "town"})
+    poi(46.9, 15.12, "Lusk", "bar")
+    poi(46.504, 15.004, "Saflieni Hypogeum", "museum")
+    tags = {"class": "museum", "rank": 1}
+    add("poi", 46.507, 15.007, name="Grain Museum", name_xx="Mill Road", **tags)
+    poi(46.508, 15.009, "Mill Road", "bus_stop")
+    add(
+        "poi",
+        46.509,
+        15.009,
+        name="Old Spinoza Pier",
+        rank=1,
+        **{"class": "ferry_terminal"},
+    )
+    add("poi", 46.510, 15.011, name="Spinoza Bay", rank=9, **{"class": "bay"})
+    poi(46.504, 15.005, "Harbour Marriott Hotel", "lodging")
+    add("poi", 46.504, 15.006, name="Temples of Giants", name_xx="Gigantia")
     poi(46.505, 15.001, "Law Courts of Harbour Malta", "town_hall")
     poi(46.501, 15.001, "Victoria Goza Band Club", "bar")
     poi(46.502, 15.003, "Lawrence of Rome", "place_of_worship")
@@ -121,6 +145,7 @@ def _rows() -> List[Tuple[str, str, str, Any]]:
             '{"bounds": [14.5, 45.5, 15.5, 47.0]}',
         ),
         ("search/Harbour", "Harbour", HTML, place_page("Harbour", *HARBOUR)),
+        ("search/Oldtown", "Oldtown", HTML, place_page("Oldtown", 46.501, 15.0005)),
         *tile_rows(wide),
         *tile_rows(detailed),
     ]
@@ -235,11 +260,40 @@ class TestWhichPlaceIsMeant:
             "what is near here",
             "directions from here to Victoria",
             "how far is Victoria from my location",
+            "where is the nearest hospital",
+            "where is the closest station?",
         ],
     )
     def test_where_somebody_is_cannot_be_known(self, ask: Any, query: str) -> None:
         answer = ask(query)
         assert "where you are" in answer and "No place called" not in answer
+
+    def test_the_nearest_to_nowhere(self, ops: ZimOperations, map_zim: Path) -> None:
+        nearest = "nearest hospital"
+        answer = ops.answer_map_question(str(map_zim), nearest, topic=nearest)
+        assert answer and "does not know where you are" in answer
+        with zim_archive(map_zim) as archive:
+            question = parse_map_question("cafes near me")
+            assert ops.map_knows(archive, map_zim, question, wait=False) == []
+
+    def test_a_name_that_reads_like_us(self, ask: Any) -> None:
+        assert _where_nobody_knows(MapQuestion("where", "", "US")) == ""
+        assert _where_nobody_knows(MapQuestion("near", "", "us")) != ""
+
+    def test_which_name_is_missing(self, ask: Any) -> None:
+        """Not the one that another way to read the question left over."""
+        answer = ask("distance between Harbour and Nowhere and Victoria")
+        assert 'No place called "Nowhere and Victoria"' in answer
+
+    def test_peaks_are_not_cliffs(self, ask: Any) -> None:
+        answer = ask("peaks near Harbour")
+        assert "Steep Hill" in answer and "Steep Cliffs" not in answer
+
+    def test_a_name_with_many_commas(self, ask: Any) -> None:
+        begun = time.perf_counter()
+        many = ", ".join(f"x{n} in y{n}" for n in range(12))
+        assert "No place called" in ask(f"what is near {many}")
+        assert time.perf_counter() - begun < 2
 
     def test_what_kind_of_place_it_measured(self, ask: Any) -> None:
         answer = ask("how far is Elephant and Castle from Victoria")
@@ -296,6 +350,74 @@ class TestWhichPlaceIsMeant:
     def test_coordinates_have_no_name(self, ask: Any) -> None:
         answer = ask("where is 46.5, 15.0")
         assert "- 46.50000, 15.00000" in answer and "- :" not in answer
+
+
+class TestANameThatIsKnownByOneWord:
+    """Of a longer label, or in another language."""
+
+    @pytest.mark.parametrize(
+        ("query", "place"),
+        [
+            ("what is near the hypogeum", "Saflieni Hypogeum"),
+            ("directions from Hypogeum to Harbour", "Saflieni Hypogeum"),
+            ("what is near Marriott", "Harbour Marriott Hotel"),
+            ("what is near Gigantia", "Temples of Giants"),
+            ("what is near Spinoza", "# Named places near Spinoza Bay"),
+            ("what is near Marriott, Harbour", "Harbour Marriott Hotel"),
+        ],
+    )
+    def test_is_that_place(self, ask: Any, query: str, place: str) -> None:
+        answer = ask(query)
+        assert place in answer or "No way" in answer
+        assert "No place called" not in answer
+
+    def test_in_the_area_that_was_said(self, ask: Any) -> None:
+        """Two towns are called Rabat, and one of them is on the other island."""
+        assert "Oldtown (46.501" in ask("how far is Oldtown, Harbour from Kings Cross")
+        answer = ask("where is Oldtown, Goza")
+        assert "- Victoria (town)" in answer
+        answer = ask("how far is Oldtown, Goza from Harbour")
+        assert "Victoria (town)" in answer
+
+    def test_a_town_of_a_country(self, ask: Any) -> None:
+        """A country is as far as its middle, where there is a bar of that name."""
+        answer = ask("where is Lusk, Farland")
+        assert answer.index("- Lusk (town)") < answer.index("- Lusk (bar)")
+
+    def test_not_of_one_in_another_language(self, ask: Any) -> None:
+        """Only its other name has the word, and that is not on the map to see."""
+        assert 'No place called "Mill"' in ask("what is near Mill")
+
+    def test_after_what_has_it_on_its_label(self, ask: Any) -> None:
+        """The museum has the better rank, and "Mill Road" in another language."""
+        answer = ask("where is Mill Road")
+        assert answer.index("- Mill Road (") < answer.index("- Grain Museum (")
+
+    def test_before_there_is_an_index(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """The city has the lower rank, but it is only also called Oldtown."""
+        monkeypatch.setattr(registry, "AUTO_INDEX_MAX_BYTES", 10)
+        tile = tile_of(10, *HARBOUR)
+        labels = [
+            (1, [pixel(*tile, *point)], {"class": "town", **tags})
+            for point, tags in (
+                ((46.52, 15.03), {"name": "Victoria", "name_xx": "Oldtown", "rank": 1}),
+                (HARBOUR, {"name": "Oldtown", "rank": 9}),
+            )
+        ]
+        config = '{"bounds": [14.5, 45.5, 15.5, 47.0]}'
+        rows = [
+            ("index.html", "index.html", HTML, "<p>map</p>"),
+            ("map-config.json", "map-config.json", "application/json", config),
+            *tile_rows({tile: {"place": labels}}),
+        ]
+        path = write_zim(tmp_path / "maps_en_old.zim", rows)
+        ops = make_zim_ops(str(tmp_path))
+        answer = ops.answer_map_question(
+            str(path), "how far is 46.6, 15.0 from Oldtown"
+        )
+        assert answer and "of Oldtown (town)" in answer
 
 
 class TestTwoPlacesOfOneName:

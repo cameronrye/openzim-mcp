@@ -5,6 +5,8 @@ Most of these gave a wrong page, or none, on real archives.
 
 from __future__ import annotations
 
+import re
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -289,7 +291,8 @@ class TestThePluralOfAName:
             ("a", ["a"]),
             ("frogs and the", ["frogs and the"]),
             ("hastings 1066", ["hastings 1066"]),
-            ("the difference", ["the difference"]),
+            ("frogs difference", ["frogs difference"]),
+            ("the difference", ["the difference", "difference"]),
         ],
     )
     def test_the_end_of_a_request_has_to_name_something(
@@ -318,7 +321,7 @@ class TestWhatComesBeforeTheRequest:
             ("ok great, now show me Berlin", "show me Berlin"),
             ("good morning, what is a whale", "what is a whale"),
             ("tell me who invented the telephone", "who invented the telephone"),
-            ("Can you tell me what a quark is?", "what a quark is?"),
+            ("Can you tell me what a quark is?", "what is a quark"),
             ("hey Siri, where is Berlin", "where is Berlin"),
             (
                 "I'm doing a school project. Tell me about volcanoes.",
@@ -685,3 +688,251 @@ class TestAnArchiveWithoutAnIndex:
         ops = make_zim_ops(str(tmp_path))
         answer = ops.search_zim_file(str(tmp_path / "a.zim"), "whale")
         assert answer.count("no full-text index") == 1
+
+
+class TestARequestOfTwoSentences:
+    @pytest.mark.parametrize(
+        ("query", "holds"),
+        [
+            ("Can you help me? What is a black hole?", "Nothing gets out"),
+            ("Could you help? What is photosynthesis?", "How plants make sugar"),
+            ("You know what? Tell me about volcanoes", "looks like it burns"),
+            ("Are you there? What is biology?", "The study of life"),
+            ("What is a black hole? How does it form?", "Nothing gets out"),
+            ("Whale, tell me about it", "A mammal of the sea"),
+            ("Whale, explain", "A mammal of the sea"),
+            ("Photosynthesis, define", "How plants make sugar"),
+            ("ChatGPT, tell me about whales", "A mammal of the sea"),
+            ("ok so what is a black hole", "Nothing gets out"),
+            ("Really? What is a black hole?", "Nothing gets out"),
+            ("tell me what a black hole is", "Nothing gets out"),
+            ("can you explain to me what photosynthesis is?", "How plants make sugar"),
+        ],
+    )
+    def test_opens_the_page(
+        self, alone: SimpleToolsHandler, query: str, holds: str
+    ) -> None:
+        assert holds in _ask(alone, query)
+
+    def test_a_place_that_is_not_called_by_name(self) -> None:
+        query = "Paris, tell me about the museums"
+        assert without_a_greeting(query) == query
+
+
+@pytest.fixture(scope="module")
+def names(tmp_path_factory: pytest.TempPathFactory) -> SimpleToolsHandler:
+    pages = {
+        "7": "A prime number.",
+        "Number": "Used to count.",
+        "1984": "A leap year.",
+        "Year": "Twelve months.",
+        "Fact": "What is so.",
+        "Trier of fact": "A judge or a jury. A fact, an article.",
+        "Article": "A kind of word.",
+        "Difference": "What is left.",
+        "Web page": "What a browser shows.",
+        "Web": "What a spider makes.",
+        "Front page": "What a newspaper begins with.",
+        "Front": "Where two armies meet.",
+        "Definite article": "The.",
+        "Definite": "Certain.",
+        "Standard-definition television": "576 lines.",
+        "Standard": "A flag.",
+        "Man's Search for Meaning": "A book by Frankl.",
+        "Vitamin A": "Found in carrots.",
+        "Vitamin": "Vitamin A is one, vitamin A and vitamin C.",
+        "Elephant": "It has a trunk.",
+        "B": "The second letter.",
+        "52": "A number.",
+        "Bombers": "The B-52 is one.",
+    }
+    folder = tmp_path_factory.mktemp("whole")
+    _write(
+        folder,
+        "pedia",
+        pages,
+        [("Standard definition", "Standard-definition television")],
+    )
+    return _handler(folder)
+
+
+class TestTheWholeNameOfAPage:
+    @pytest.mark.parametrize(
+        ("query", "holds"),
+        [
+            ("tell me about the number 7", "A prime number"),
+            ("tell me about the year 1984", "A leap year"),
+            ("what is a fact", "What is so"),
+            ("what is an article", "A kind of word"),
+            ("what is the difference", "What is left"),
+            ("what is the web page", "What a browser shows"),
+            ("what is the front page", "What a newspaper begins with"),
+            ("tell me about the definite article", "Path: Definite_article"),
+            ("open the elephant article", "It has a trunk"),
+            ("tell me about the elephant page", "It has a trunk"),
+            ("standard definition", "576 lines"),
+            ("Man's Search for Meaning", "A book by Frankl"),
+            ("vitamin a", "Found in carrots"),
+            ("the B-52", "Path: Bombers"),
+            ("tell me about vitamin a", "Found in carrots"),
+        ],
+    )
+    def test_opens_it(self, names: SimpleToolsHandler, query: str, holds: str) -> None:
+        answer = _ask(names, query)
+        assert holds in answer
+        assert "which one did you mean" not in answer
+
+    @pytest.mark.parametrize(
+        ("query", "term"),
+        [
+            ("search for meaning", None),
+            ("Life's meaning", "Life"),
+            ("life’s meaning", "life"),
+        ],
+    )
+    def test_is_not_the_word_before_meaning(self, query: str, term: Any) -> None:
+        assert term_asked(query) == term
+
+
+class TestTheSizeOfAnArchive:
+    def test_does_not_count_for_a_longer_title(self, tmp_path: Path) -> None:
+        """ "Amber Valletta" is no better for coming from a big encyclopedia."""
+        many = {f"Page {n}": "Nothing. Valletta." for n in range(300)}
+        _write(tmp_path, "a", {"Amber Valletta": "A model.", **many})
+        few = {f"Trip {n}": "By boat." for n in range(9)}
+        _write(tmp_path, "b", {"Valletta": "A capital.", **few})
+        for query in ("where is Valletta", "Valletta", "tell me about Valletta"):
+            assert "From `b.zim`" in _ask(_handler(tmp_path), query)
+
+    def test_nor_for_a_page_that_is_called_less(self, tmp_path: Path) -> None:
+        """Small words are part of a name, and not of what is searched for."""
+        many = {f"Smith {n}": "Someone." for n in range(300)}
+        _write(tmp_path, "a", {"Smith": "Works iron.", "Let": "A net.", **many})
+        few = {"Let It Be (song)": "By the Beatles.", "One": "Let it. Smith."}
+        _write(tmp_path, "b", {"Will Smith": "An actor.", **few})
+        for query in (
+            "Will Smith",
+            "who is Will Smith",
+            "where is Will Smith",
+            "Let It Be",
+        ):
+            assert "From `b.zim`" in _ask(_handler(tmp_path), query)
+
+    def test_counts_for_a_page_under_another_name(self, tmp_path: Path) -> None:
+        """An encyclopedia says more about dogs than a dictionary does."""
+        many = {f"Page {n}": "Dogs." if n < 20 else "Nothing." for n in range(300)}
+        pages = {"Dog": "A mammal that barks.", **many}
+        _write(tmp_path, "a", pages, [("Dogs", "Dog")])
+        _write(tmp_path, "wiktionary", {"dogs": "Plural of dog.", "one": "Two."})
+        assert "From `a.zim`" in _ask(_handler(tmp_path), "dogs")
+
+    def test_nor_for_a_page_under_another_name(self, tmp_path: Path) -> None:
+        many = {
+            f"Page {n}": "A flu shot." if n < 20 else "To tie a tie."
+            for n in range(300)
+        }
+        pages = {"Influenza vaccine": "A flu shot.", "Necktie": "To tie a tie.", **many}
+        _write(
+            tmp_path,
+            "a",
+            pages,
+            [("Flu shot", "Influenza vaccine"), ("Tie", "Necktie")],
+        )
+        health = "Flu Shot | Flu | Influenza | Health"
+        _write(tmp_path, "b", {health: "Every autumn.", "One": "Two."})
+        _write(tmp_path, "c", {"How to tie a tie?": "Cross the ends.", "One": "Two."})
+        handler = _handler(tmp_path)
+        assert "From `b.zim`" in _ask(handler, "flu shot")
+        assert "From `c.zim`" in _ask(handler, "tell me how to tie a tie")
+        # One that is called just that goes before it.
+        (tmp_path / "d").mkdir()
+        _write(tmp_path / "d", "d", {"Flu shot": "In the arm.", "One": "A flu shot."})
+        assert "From `d.zim`" in _ask(_handler(tmp_path), "flu shot")
+
+    def test_nor_for_words_that_are_only_like_it(self, tmp_path: Path) -> None:
+        many = {f"Living with your {n}": "Ask a doctor." for n in range(300)}
+        _write(tmp_path, "a", many)
+        _write(tmp_path, "b", {"Living with You": "A play.", "One": "Two."})
+        assert "From `b.zim`" in _ask(_handler(tmp_path), "Living with You")
+
+
+class TestARequestThatNeverEnds:
+    """What takes a second here takes the whole server with it."""
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "explain gravity like i'm " + "a" * 2_000 + "! x",
+            "explain gravity like i'm " + "a " * 1_000 + "! x",
+            "explain gravity like i'm " + "a-" * 1_000 + "! x",
+            "so, " * 1_000,
+            "hi, " + "now " * 1_000,
+            "so, now, " * 400 + "x",
+            "can you " * 500 + "? x",
+        ],
+    )
+    def test_is_read_at_once(self, query: str) -> None:
+        begun = time.perf_counter()
+        IntentParser.parse_intent(without_a_greeting(query))
+        assert time.perf_counter() - begun < 1.5
+
+
+class TestWhatIsAskedOfAnArchive:
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "get metadata from pedia.zim",
+            "how many articles are in pedia.zim",
+            "how many pages are there in pedia.zim?",
+            "what articles are in pedia.zim",
+        ],
+    )
+    def test_is_not_searched_for(self, tmp_path: Path, query: str) -> None:
+        _write(tmp_path, "pedia", {"How many": "Articles.", "Metadata": "Of data."})
+        _write(tmp_path, "other", {"Whale": "A mammal."})
+        answer = _ask(_handler(tmp_path), query)
+        assert "Entry Count" in answer or "entry_count" in answer
+
+
+class TestWhereSomethingIs:
+    def test_its_page_comes_first(self, tmp_path: Path) -> None:
+        """Whoever has the name of a town has it more often than its page."""
+        pages = {
+            "Amber Valletta": "Valletta Valletta Valletta. A model.",
+            "Antonino Valletta": "Valletta Valletta. A chemist.",
+            "Valletta": "The capital of Malta, on a hill between two harbours.",
+        }
+        _write(tmp_path, "pedia", pages)
+        handler = _handler(tmp_path)
+        for query in (
+            "where is Valletta",
+            "where's Valletta?",
+            "tell me where Valletta is",
+        ):
+            answer = str(handler.handle_zim_query(query, None, {"compact": True}))
+            assert re.search(r"## 1\. (.*)", answer)[1] == "Valletta"  # type: ignore[index]
+
+
+class TestAPageOnAPartOfIt:
+    def test_is_not_said_to_be_all_of_it(self, tmp_path: Path) -> None:
+        _write(tmp_path, "pedia", {"Rain": "Water from clouds.", "Moon": "A rock."})
+        _write(tmp_path, "other", {"Whale": "A mammal."})
+        handler = _handler(tmp_path)
+        answer = _ask(handler, "rain barrel")
+        assert (
+            "plainly about all of this. `pedia.zim` has one on a part: Rain." in answer
+        )
+        assert "Water from clouds" in answer
+        assert "on a part" not in _ask(handler, "rain")
+        # What the rest of the words are for is plain enough.
+        _write(tmp_path, "third", {"Water cycle": "It goes round.", "Sea": "Salt."})
+        answer = _ask(_handler(tmp_path), "water cycle overview")
+        assert "It goes round" in answer and "on a part" not in answer
+
+    def test_a_name_that_others_have_more_often(self, tmp_path: Path) -> None:
+        """It is not among the first few that hold its words."""
+        smiths = {f"{n} Smith Smith": "Smith. Smith." * 9 for n in range(40)}
+        _write(tmp_path, "a", {"Will Smith": "An actor.", **smiths})
+        _write(tmp_path, "b", {"Smith": "Works iron.", "One": "Two."})
+        found = _handler(tmp_path).zim_operations.fitting_archives("Will Smith")
+        assert "Will Smith" in [page.title for page in found[0].pages]

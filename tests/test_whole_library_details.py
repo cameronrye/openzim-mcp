@@ -33,7 +33,7 @@ from openzim_mcp.library_routing import (
 from openzim_mcp.map_questions import NamedPlace
 from openzim_mcp.passages import Passage
 from openzim_mcp.simple_tools import SimpleToolsHandler, _server_advice
-from openzim_mcp.zim.maps import _Bounds
+from openzim_mcp.zim.maps import _Bounds, _is_surely
 from openzim_mcp.zim_operations import ZimOperations
 
 from ._map_archive_helpers import _Item, write_zim
@@ -312,6 +312,15 @@ class TestTheMap:
         fiji = _Bounds(175.0, -21.0, 184.0, -12.0)
         assert fiji.cover(-17.0, 178.0) and fiji.cover(-17.0, -179.0)
         assert not fiji.cover(-17.0, 170.0) and not fiji.cover(5.0, 178.0)
+
+
+def test_what_somebody_who_names_a_place_has_in_mind() -> None:
+    aquarium = [NamedPlace("National Aquarium", "aquarium", 46.0, 15.0)]
+    assert _is_surely("the aquarium", aquarium)
+    assert not _is_surely("aquarium", aquarium)
+    butcher = [NamedPlace("London", "butcher shop", 46.0, 15.0)]
+    assert not _is_surely("London", butcher)
+    assert not _is_surely("the london", butcher)
 
 
 class TestTheSearch:
