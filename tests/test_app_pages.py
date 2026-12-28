@@ -693,6 +693,33 @@ def test_each_video_on_a_page_has_its_own_transcript() -> None:
     assert sorted(places, key=page.index) == places
 
 
+def test_clips_in_one_block_are_each_followed_by_their_words() -> None:
+    """One has no subtitles, one a missing file, and they differ in language."""
+    raw = (
+        '<div class="reel"><p class="title lang-nl">Een</p>'
+        '<p class="title lang-en">One</p>'
+        '<span><video><track src="nl.vtt" srclang="nl"></video></span>'
+        "<span><video></video></span>"
+        '<span><video><track src="gone.vtt" srclang="fr"></video></span>'
+        '<span><video><track src="en.vtt" srclang="en">'
+        '<track src="xx.vtt"></video></span></div>'
+    )
+    files = {"nl.vtt": _SAID_NL, "en.vtt": "WEBVTT\n\n00:01.000 --> \nHello.\n"}
+    page = full_page(_Files(files), "x", "text/html", raw.encode()).decode()
+    assert page.count("<h2>Transcript</h2>") == 2
+    spans = page.split("<span>")
+    assert "Onze" in spans[1] and "Hello." in spans[4]
+    assert "Also in ? (<code>xx.vtt</code>)." in spans[4]
+    # The page is read in the language of its first transcript.
+    assert "Een</h1>" in page and "One" not in page
+
+
+def test_only_so_many_clips_are_transcribed() -> None:
+    raw = b'<p><video><track src="a.vtt"></video></p>' * 101
+    page = full_page(_Files({"a.vtt": _SAID_NL}), "x", "text/html", raw)
+    assert page.count(b"<h2>Transcript</h2>") == 100
+
+
 def test_a_video_straight_on_the_page_is_followed_by_its_words() -> None:
     raw = b'<html><body><video><track src="a.vtt"></video><p>Next.</p></body></html>'
     page = full_page(_Files({"a.vtt": _SAID_NL}), "x", "text/html", raw).decode()

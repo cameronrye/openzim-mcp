@@ -233,7 +233,7 @@ def _transcript(archive: Any, subtitles: Sequence[Subtitle]) -> Tuple[str, str]:
 def _page_with_player(archive: Any, path: str, raw: bytes) -> Optional[str]:
     """A page with a video and subtitles in it, such as a TED talk."""
     soup = BeautifulSoup(raw.decode("utf-8", errors="replace"), HTML_PARSER)
-    players = [tag for tag in soup.find_all(["video", "audio"]) if tag.find("track")]
+    players = soup.find_all(["video", "audio"], limit=_MOST_LISTED)
     videos_in = Counter(id(block) for player in players for block in player.parents)
     spoken = ""
     for player in players:
@@ -243,8 +243,6 @@ def _page_with_player(archive: Any, path: str, raw: bytes) -> Optional[str]:
             if track.get("kind") in {None, "subtitles", "captions"}
         ]
         language, transcript = _transcript(archive, subtitles)
-        if not transcript:
-            continue
         spoken = spoken or language
         # The end of the largest block that is about this video alone: after
         # all that is told about it, before whatever the page goes on to.
