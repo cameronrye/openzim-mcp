@@ -212,18 +212,25 @@ def fill(index: PassageIndex, archive: Any, counts: Dict[str, int]) -> None:
         is_pdf = mime.startswith(_PDF)
         if not (pdfs if is_pdf else pages and mime.startswith(_PAGE)):
             continue
-        try:
-            found = inner_text(archive, entry.path, mime, bytes(item.content))
-            if found is None:
-                continue
-            title, said = found
-            if is_pdf and _is_indexed(archive, entry.path, said):
-                pdfs = False
-                continue
-            index.add(entry.path, title, said)
-        except Exception as e:
-            logger.info("could not read %s for the search: %s", entry.path, e)
+        if _is_known(index, archive, entry.path, item, is_pdf):
+            pdfs = False
     index.progress = 1.0
+
+
+def _is_known(
+    index: PassageIndex, archive: Any, path: str, item: Any, is_pdf: bool
+) -> bool:
+    """Whether the archive finds this PDF itself. If not, add the entry."""
+    try:
+        found = inner_text(archive, path, item.mimetype, bytes(item.content))
+        if found:
+            title, said = found
+            if is_pdf and _is_indexed(archive, path, said):
+                return True
+            index.add(path, title, said)
+    except Exception as e:
+        logger.info("could not read %s for the search: %s", path, e)
+    return False
 
 
 def _is_indexed(archive: Any, path: str, said: Sequence[Tuple[str, str]]) -> bool:
