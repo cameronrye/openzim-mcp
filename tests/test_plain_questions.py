@@ -230,6 +230,7 @@ class TestAskingAboutSomething:
             "I need an article on cats",
             "get me the article on cats",
             "is there an article about cats",
+            "do you have any articles about cats",
             "is there anything on cats",
             "can you tell me more about cats",
             "tell me something about cats",
@@ -357,6 +358,16 @@ class TestATitleIsATopic:
         handler = SimpleToolsHandler(make_zim_ops(str(tmp_path)))
         answer = str(handler.handle_zim_query(query, None, {"compact": True}))
         assert f'"{query}"' in answer
+
+    def test_a_dictionary_does_not_take_a_question_with_its_own_page(
+        self, tmp_path: Path
+    ) -> None:
+        _write(tmp_path, "dictionary", {"life": "Noun. Being alive."})
+        _write(tmp_path, "z", {"Meaning of life": "An old question."})
+        handler = SimpleToolsHandler(make_zim_ops(str(tmp_path)))
+        query = "what is the meaning of life?"
+        answer = str(handler.handle_zim_query(query, None, {"compact": True}))
+        assert "From `z.zim`" in answer and "An old question" in answer
 
     def test_only_the_archive_asked_counts(self, tmp_path: Path) -> None:
         _write(tmp_path, "a", {"Encounter": "A meeting of two."})
