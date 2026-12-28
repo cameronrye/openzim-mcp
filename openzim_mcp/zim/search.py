@@ -31,6 +31,7 @@ from openzim_mcp.exceptions import (
     OpenZimMcpValidationError,
 )
 from openzim_mcp.meta import attach_meta
+from openzim_mcp.question_words import search_words
 from openzim_mcp.text_utils import strip_site_suffix, tokenize_for_relevance
 from openzim_mcp.title_promotion import find_title_match
 from openzim_mcp.zim._ops_base import _json
@@ -312,8 +313,8 @@ def _query_title_already_on_page(results: List[Dict[str, Any]], query: str) -> b
     return False
 
 
-# Xapian query-syntax operator words. The query itself is handed to libzim
-# verbatim (operators are not parsed, and the tool description says so);
+# Xapian query-syntax operator words. They are handed to libzim as they are
+# (operators are not parsed, and the tool description says so);
 # these only have to stay out of the *snippet* terms, where ``and``/``not``
 # otherwise anchored the extract on nav junk (``* Diagnosis **and** Tests``)
 # and got bolded as if they were content.
@@ -643,6 +644,30 @@ def demote_crawl_artefacts(
     ]
 
 
+def _a_title_holds(archive: Archive, query: str) -> bool:
+    """Whether some title has every word of ``query``, small ones included."""
+    try:
+        titles = _zim_ops_mod.SuggestionSearcher(archive).suggest(query)
+        return bool(titles.getEstimatedMatches() > 0)
+    except Exception as e:
+        logger.debug(f"title check failed for {query!r}: {e}")
+        return False
+
+
+def _index_query(archive: Archive, query: str) -> Any:
+    """The full-text query for what the caller typed.
+
+    A question is searched by its subject (``search_words``), unless a title
+    holds the whole of it: "What Is Love" and "How Do I Live" are songs, and
+    Stack Exchange titles are questions themselves. Those are found by all of
+    their words, and lost among other pages without the small ones.
+    """
+    words = search_words(query)
+    if words != query and _a_title_holds(archive, query):
+        words = query
+    return _zim_ops_mod.Query().set_query(words)
+
+
 def _snippet_query(query: str) -> Optional[str]:
     """``query`` without Boolean-operator words, for snippet selection.
 
@@ -723,7 +748,7 @@ def _all_results_weakly_match(results: List[Dict[str, Any]], query: str) -> bool
     """
     if not results:
         return False
-    query_tokens = tokenize_for_relevance(_fold_for_relevance(query))
+    query_tokens = tokenize_for_relevance(_fold_for_relevance(search_words(query)))
     if not query_tokens:
         return False
     for r in results:
@@ -1043,13 +1068,14 @@ class _SearchMixin:
         # don't leak through after the upgrade, then to v2c when the page
         # gained canonical-path dedup, ``page_info.source_consumed`` and
         # ``_snippet_query`` anchoring — a persisted v2b payload would keep
-        # re-serving the duplicate-laden page for its TTL. The stat token
+        # re-serving the duplicate-laden page for its TTL. v2d: a question is
+        # searched by its subject (``search_words``). The stat token
         # (mtime_ns:size) invalidates results when the archive is replaced in
         # place (archive_stat_token contract).
         from openzim_mcp.bundle import archive_stat_token
 
         cache_key = (
-            f"search_v2c:{validated_path}:"
+            f"search_v2d:{validated_path}:"
             f"{archive_stat_token(validated_path)}:{query}:{limit}:{offset}"
         )
         cached_result = self.cache.get(cache_key)
@@ -1294,7 +1320,7 @@ class _SearchMixin:
             to decide whether the response is safe to cache. The payload
             shape is documented on ``search_zim_file_data``.
         """
-        query_obj = _zim_ops_mod.Query().set_query(query)
+        query_obj = _index_query(archive, query)
         searcher = _zim_ops_mod.Searcher(archive)
         search = searcher.search(query_obj)
 
@@ -2231,12 +2257,13 @@ class _SearchMixin:
         # casing back to the second caller. Versioned to v1b when snippets
         # moved to ``_snippet_query`` anchoring — a persisted unversioned
         # payload would keep re-serving Boolean-operator snippets for its TTL.
+        # v1c, and v2d for the dict cache: a question is searched by its subject.
         # The stat token (mtime_ns:size) invalidates results when the archive
         # is replaced in place (archive_stat_token contract).
         from openzim_mcp.bundle import archive_stat_token
 
         cache_key = (
-            f"search_filtered:v1b:{validated_path}:"
+            f"search_filtered:v1c:{validated_path}:"
             f"{archive_stat_token(validated_path)}:{query}:{namespace}:"
             f"{content_type}:{limit}:{offset}:dq={display_query or ''}"
         )
@@ -2371,12 +2398,14 @@ class _SearchMixin:
         # strings under the legacy ``search_filtered:`` prefix) don't leak
         # through after the upgrade — different prefix, different cache slot.
         # Bumped again to v2c for the ``_snippet_query`` anchoring and
-        # ``page_info.total_is_lower_bound``. The stat token (mtime_ns:size) invalidates results when the archive
-        # is replaced in place (archive_stat_token contract).
+        # ``page_info.total_is_lower_bound``, and to v2d when a question came
+        # to be searched by its subject. The stat token (mtime_ns:size)
+        # invalidates results when the archive is replaced in place
+        # (archive_stat_token contract).
         from openzim_mcp.bundle import archive_stat_token
 
         cache_key = (
-            f"search_filtered_v2c:{validated_path}:"
+            f"search_filtered_v2d:{validated_path}:"
             f"{archive_stat_token(validated_path)}:{query}:{namespace}:"
             f"{content_type}:{limit}:{offset}"
         )
@@ -2556,7 +2585,7 @@ class _SearchMixin:
         if namespace:
             namespace = self._canonicalise_namespace(namespace.strip())
 
-        query_obj = _zim_ops_mod.Query().set_query(query)
+        query_obj = _index_query(archive, query)
         searcher = _zim_ops_mod.Searcher(archive)
         search = searcher.search(query_obj)
         total_results = search.getEstimatedMatches()
@@ -2637,7 +2666,7 @@ class _SearchMixin:
         if namespace:
             namespace = self._canonicalise_namespace(namespace.strip())
 
-        query_obj = _zim_ops_mod.Query().set_query(query)
+        query_obj = _index_query(archive, query)
         searcher = _zim_ops_mod.Searcher(archive)
         search = searcher.search(query_obj)
         total_results = search.getEstimatedMatches()
@@ -4908,7 +4937,7 @@ class _SearchMixin:
         survivor is whichever twin ranked higher, and the stream is read past
         ``k`` until ``k`` distinct pages are found or it ends.
         """
-        query_obj = _zim_ops_mod.Query().set_query(query)
+        query_obj = _index_query(archive, query)
         searcher = _zim_ops_mod.Searcher(archive)
         search = searcher.search(query_obj)
         total_results = search.getEstimatedMatches()
