@@ -806,7 +806,6 @@ def _format_filtered_response(
     scan: _FilteredScanState,
     total_results: int,
     offset: int,
-    limit: int,
     *,
     display_query: Optional[str] = None,
     resume_offset: Optional[int] = None,
@@ -2589,7 +2588,6 @@ class _SearchMixin:
             scan=synthetic_scan,
             total_results=filtered_count,
             offset=offset,
-            limit=limit,
             display_query=display_query,
             # The spliced row never consumed a scan slot, so the next page
             # resumes at the underlying scan's consumed-slot count — the
@@ -3099,7 +3097,6 @@ class _SearchMixin:
             scan,
             total_results,
             offset,
-            limit,
             display_query=display_query,
         )
         return result_text, scan.filtered_count
@@ -4683,7 +4680,7 @@ class _SearchMixin:
         cross_file: bool = False,
         limit: int = 10,
     ) -> "FindEntryResponse":
-        """Structured variant of ``find_entry_by_title``.
+        """Resolve a title or partial title to entry paths.
 
         Returns the result dict directly (not a JSON string) so MCP tools
         can hand it straight to the SDK's structured-content path.
@@ -4966,25 +4963,6 @@ class _SearchMixin:
         if find_cache_key is not None and response["results"]:
             self.cache.set(find_cache_key, response)
         return response
-
-    def find_entry_by_title(
-        self,
-        zim_file_path: str,
-        title: str,
-        cross_file: bool = False,
-        limit: int = 10,
-    ) -> str:
-        """Legacy JSON-string variant of ``find_entry_by_title_data``.
-
-        Resolve a title or partial title to one or more entry paths.
-
-        Returns:
-            JSON string with query, ranked results, fast_path_hit flag,
-            files_searched.
-        """
-        return _json(
-            self.find_entry_by_title_data(zim_file_path, title, cross_file, limit)
-        )
 
     def _find_entry_by_search(self, archive: Archive, entry_path: str) -> Optional[str]:
         """Find the actual entry path by searching for the entry.

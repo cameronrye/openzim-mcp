@@ -2697,7 +2697,6 @@ class SimpleToolsHandler(
                 zim_file_path,
                 entry_path,
                 options.get("max_words", 200),
-                compact=options.get("compact", False),
             )
         except OpenZimMcpArchivePathError:
             # Archive-level failure (missing file, not a ZIM, unresolvable):
@@ -3360,9 +3359,7 @@ class SimpleToolsHandler(
                     offset,
                 ),
             )
-            payload = self._maybe_rerank_compact(
-                payload=payload, query=search_query, limit=limit
-            )
+            payload = self._maybe_rerank_compact(payload=payload, query=search_query)
             # SearchWithFiltersResponse has the same core keys as SearchResponse
             # (query, total, page_info, results, done, next_cursor) so the
             # text formatter accepts it structurally.
@@ -3671,7 +3668,6 @@ class SimpleToolsHandler(
                 self._maybe_rerank_compact(
                     payload=cast(Dict[str, Any], payload),
                     query=search_query,
-                    limit=limit,
                 )
                 meta = payload.get("_meta", {})
                 # Post-v2.0.5 D-L: inject a cross-intent
@@ -3728,7 +3724,6 @@ class SimpleToolsHandler(
                 self._maybe_rerank_compact(
                     payload=cast(Dict[str, Any], payload),
                     query=search_query,
-                    limit=limit,
                 ),
             )
             # Non-empty results: render via the legacy text formatter so the

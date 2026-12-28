@@ -97,9 +97,7 @@ async def test_single_entry_summary_view(
     register_zim_get(server)
     fn, _ = server._tools_store["zim_get"]
     await fn(zim_file_path="/x.zim", entry_path="A/Cat", view="summary")
-    ops.get_entry_summary_data.assert_awaited_once_with(
-        "/x.zim", "A/Cat", compact=False
-    )
+    ops.get_entry_summary_data.assert_awaited_once_with("/x.zim", "A/Cat")
 
 
 @pytest.mark.asyncio

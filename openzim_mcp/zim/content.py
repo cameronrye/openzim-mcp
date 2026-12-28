@@ -2157,8 +2157,6 @@ class _ContentMixin:
         zim_file_path: str,
         entry_path: str,
         max_words: int = 200,
-        *,
-        compact: bool = False,
     ) -> "EntrySummaryResponse":
         """Structured variant of ``get_entry_summary``.
 
@@ -2194,7 +2192,6 @@ class _ContentMixin:
                     archive,
                     entry_path,
                     max_words,
-                    compact=compact,
                     validated_path=validated_path,
                     summary_style=summary_style,
                 )
@@ -2218,8 +2215,6 @@ class _ContentMixin:
         zim_file_path: str,
         entry_path: str,
         max_words: int = 200,
-        *,
-        compact: bool = False,
     ) -> str:
         """Legacy JSON-string variant of ``get_entry_summary_data``.
 
@@ -2241,11 +2236,7 @@ class _ContentMixin:
             OpenZimMcpArchivePathError: If the ZIM file is missing or not an archive
             OpenZimMcpArchiveError: If summary extraction fails
         """
-        return _json(
-            self.get_entry_summary_data(
-                zim_file_path, entry_path, max_words, compact=compact
-            )
-        )
+        return _json(self.get_entry_summary_data(zim_file_path, entry_path, max_words))
 
     def _extract_entry_summary_data(
         self,
@@ -2253,8 +2244,7 @@ class _ContentMixin:
         entry_path: str,
         max_words: int,
         *,
-        compact: bool = False,
-        validated_path: Optional[Path] = None,
+        validated_path: Path,
         summary_style: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Extract summary from article content as a dict.
@@ -2302,20 +2292,7 @@ class _ContentMixin:
                 # the bypass forced an extra HTML parse and a different
                 # rendering path, producing different markdown for the same
                 # article when fetched via ``get_entry_summary`` vs
-                # ``get_section``. Keep the ``validated_path is None``
-                # fallback for tests that monkeypatch the path validator.
-                if validated_path is None:
-                    raw_content = bytes(item.content).decode("utf-8", errors="replace")
-                    html_result = self._extract_html_summary(
-                        raw_content, max_words, compact=compact
-                    )
-                    return {
-                        "title": entry.title or "Untitled",
-                        "path": entry_path,
-                        "content_type": mime_type,
-                        **html_result,
-                    }
-
+                # ``get_section``.
                 bundle = get_or_build_bundle(
                     archive,
                     entry_path,
@@ -2385,116 +2362,3 @@ class _ContentMixin:
             raise OpenZimMcpArchiveError(
                 f"Failed to extract article summary: {e}"
             ) from e
-
-    def _extract_html_summary(  # NOSONAR(python:S3776)
-        self, html_content: str, max_words: int, *, compact: bool = False
-    ) -> Dict[str, Any]:
-        """Extract summary from HTML content.
-
-        Prioritizes:
-        1. Paragraphs AFTER the first H1 (skips skip-nav and site banners
-           that always sit above the title).
-        2. Content of any <p> tags as fallback (with chrome stripped).
-        3. Any text content as final fallback.
-
-        Errors propagate to the caller so a transient parse failure is not
-        cached as a permanent ``"(Error extracting summary)"`` sentinel for
-        the full TTL. ``get_entry_summary`` translates the exception into a
-        user-facing ``Summary extraction failed`` error response.
-        """
-        from bs4 import BeautifulSoup, Tag
-
-        result: Dict[str, Any] = {
-            "summary": "",
-            "word_count": 0,
-            "is_truncated": False,
-        }
-
-        soup = BeautifulSoup(html_content, "html.parser")
-
-        # Remove navigation, sidebars, infoboxes, banners, etc.
-        unwanted_selectors = [
-            "nav",
-            "header",
-            "footer",
-            "aside",
-            "script",
-            "style",
-            "noscript",
-            "form",
-            # Wikipedia / MediaWiki chrome
-            ".infobox",
-            ".navbox",
-            ".sidebar",
-            ".toc",
-            ".mw-editsection",
-            ".reference",
-            ".reflist",
-            "#coordinates",
-            ".hatnote",
-            ".mbox",
-            ".ambox",
-            ".metadata",
-            # USWDS / federal-site banners (MedlinePlus, NIH, NIST...)
-            ".usa-banner",
-            ".usa-overlay",
-            ".usa-skipnav",
-            "#skipnav",
-            "#skipNav",
-            "[role='banner']",
-            "[role='navigation']",
-        ]
-        for selector in unwanted_selectors:
-            for element in soup.select(selector):
-                element.decompose()
-
-        # Prefer paragraphs that come AFTER the first H1 — site banners,
-        # cookie notices, and "skip to content" blocks always sit above
-        # the document title and pollute summaries when collected naively.
-        first_h1 = soup.find("h1")
-        paragraph_iter: List[Tag] = []
-        if isinstance(first_h1, Tag):
-            paragraph_iter = [
-                p for p in first_h1.find_all_next("p") if isinstance(p, Tag)
-            ]
-        if not paragraph_iter:
-            paragraph_iter = [p for p in soup.find_all("p") if isinstance(p, Tag)]
-
-        paragraphs = []
-        for p in paragraph_iter:
-            text = p.get_text().strip()
-            # Skip very short paragraphs (likely captions or labels)
-            if len(text) > 50:
-                paragraphs.append(text)
-                total_words = sum(len(para.split()) for para in paragraphs)
-                if total_words >= max_words:
-                    break
-
-        if paragraphs:
-            # Combine paragraphs and truncate to max_words
-            combined = " ".join(paragraphs)
-            words = combined.split()
-
-            if len(words) > max_words:
-                result["summary"] = " ".join(words[:max_words]) + "..."
-                result["is_truncated"] = True
-                result["word_count"] = max_words
-            else:
-                result["summary"] = combined
-                result["word_count"] = len(words)
-        else:
-            # Fallback: use html2text to get any text
-            plain_text = self.content_processor.html_to_plain_text(
-                html_content, compact=compact
-            )
-            words = plain_text.split()
-
-            if len(words) > max_words:
-                result["summary"] = " ".join(words[:max_words]) + "..."
-                result["is_truncated"] = True
-                result["word_count"] = max_words
-            else:
-                result["summary"] = plain_text
-                result["word_count"] = len(words)
-
-        return result

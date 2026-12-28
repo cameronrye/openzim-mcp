@@ -238,7 +238,7 @@ _TOOL_SHAPED = re.compile(r"^([a-z_][a-z0-9_]*)\s*(?:\(|$)")
 # only ``identifier(`` counts, i.e. a name written as a *call*. Prose that
 # merely contains a tool-shaped word ("browse namespace C", "the search
 # index") has no paren and is ignored, and a preceding ``.`` is excluded so
-# that Python API talk (``zim_operations.find_entry_by_title(...)`` — still a
+# that Python API talk (``zim_operations.search_with_filters(...)``, a
 # real method) is not mistaken for an instruction to the client.
 # ``test_unbackticked_scan_reads_calls_not_prose`` pins all four cases.
 #

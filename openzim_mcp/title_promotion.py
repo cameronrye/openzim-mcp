@@ -119,13 +119,6 @@ def _candidate_matchers(candidate: str) -> Iterator[Tuple[str, int]]:
         yield inversion
 
 
-def _candidate_forms(candidate: str) -> Iterator[str]:
-    """Yield ``candidate`` plus its site-suffix-stripped and comma-inverted
-    spellings (deduplicated, original first)."""
-    for form, _min_topic_tokens in _candidate_matchers(candidate):
-        yield form
-
-
 def _tokens_strong_match(topic_tokens: tuple, cand_tokens: tuple) -> bool:
     """The ordered-token rules of :func:`is_strong_title_match` for one
     candidate spelling."""

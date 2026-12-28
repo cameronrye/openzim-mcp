@@ -215,7 +215,7 @@ def test_get_entry_summary_does_not_cache_on_html_extract_error(
 ) -> None:
     """If HTML summary extraction raises, the error must not land in the cache.
 
-    Stubs ``BeautifulSoup`` (used inside ``_extract_html_summary``) to raise
+    Stubs ``BeautifulSoup`` (used to read the page) to raise
     so the failure propagates through the real code path.
     """
     zim_file = _zim_path(temp_dir)

@@ -889,7 +889,6 @@ class TestPass3SearchBackendEchoPlumbing:
             scan=scan,
             total_results=10,
             offset=0,
-            limit=5,
             display_query="Biology",
         )
         assert 'Found 10 filtered matches for "Biology"' in out
@@ -919,7 +918,6 @@ class TestPass3SearchBackendEchoPlumbing:
             scan=scan,
             total_results=10,
             offset=0,
-            limit=5,
         )
         assert 'Found 10 filtered matches for "biology"' in out
 

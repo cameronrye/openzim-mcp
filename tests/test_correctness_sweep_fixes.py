@@ -869,7 +869,7 @@ class TestRerankerLifecycleAndPageIntegrity:
         ]
         with patch("openzim_mcp.ml.reranker.BGEReranker.get", return_value=reranker):
             out = handler._maybe_rerank_compact(
-                payload=payload, query="berlin wall history", limit=None
+                payload=payload, query="berlin wall history"
             )
         assert len(out["results"]) == 8
 

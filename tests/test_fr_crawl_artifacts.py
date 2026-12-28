@@ -290,7 +290,6 @@ def test_the_title_response_edge_is_wired(tmp_path, monkeypatch):
             zim_file_path=archive,
             cross_file=False,
             limit=5,
-            offset=0,
         )
     )
 
@@ -332,7 +331,6 @@ def test_the_cross_archive_title_branch_is_wired(tmp_path):
             zim_file_path=None,
             cross_file=True,
             limit=5,
-            offset=0,
         )
     )
 
@@ -475,7 +473,6 @@ def test_the_title_edge_leaves_the_cached_page_alone(tmp_path):
             zim_file_path=str(zim),
             cross_file=False,
             limit=3,
-            offset=0,
         )
     )
 

@@ -14,7 +14,6 @@ response now carries duplicate rows for the same article.
 
 from __future__ import annotations
 
-import json
 from unittest.mock import MagicMock
 
 from openzim_mcp.config import OpenZimMcpConfig
@@ -90,10 +89,9 @@ def test_find_entry_by_title_dedupes_after_redirect_chain_collapse(
         "/zim/test.zim"
     )
 
-    result_json = server.zim_operations.find_entry_by_title(
+    result = server.zim_operations.find_entry_by_title_data(
         "/zim/test.zim", "biology", cross_file=False, limit=10
     )
-    result = json.loads(result_json)
 
     paths = [r["path"] for r in result["results"]]
     # Both suggestions collapse to "Biology" canonically; results must

@@ -358,9 +358,7 @@ class TestRerankerWiredToHandleSearch:
             "openzim_mcp.ml.reranker.BGEReranker.get",
             return_value=mock_reranker,
         ):
-            out = handler._maybe_rerank_compact(
-                payload=payload, query="berlin wall", limit=20
-            )
+            out = handler._maybe_rerank_compact(payload=payload, query="berlin wall")
         assert out["results"] == results
         assert handler.get_telemetry().get("reranker_skipped.passthrough", 0) == 1
         assert handler.get_telemetry().get("reranker_engaged", 0) == 0
@@ -408,7 +406,6 @@ class TestRerankerWiredToHandleSearch:
             out = handler._maybe_rerank_compact(
                 payload=payload,
                 query="history of the berlin wall",
-                limit=25,
             )
 
         assert handler.get_telemetry().get("reranker_engaged", 0) == 1

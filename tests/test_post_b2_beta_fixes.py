@@ -506,7 +506,6 @@ class TestD2RerankerCounterOnNoResults:
                 handler,  # type: ignore[arg-type]
                 payload={"results": []},
                 query="x",
-                limit=None,
             )
         finally:
             BGEReranker.get = original_get  # type: ignore[assignment]
@@ -524,7 +523,6 @@ class TestD2RerankerCounterOnNoResults:
                 handler2,  # type: ignore[arg-type]
                 payload={"results": []},
                 query="x",
-                limit=None,
             )
         finally:
             BGEReranker.get = original_get  # type: ignore[assignment]

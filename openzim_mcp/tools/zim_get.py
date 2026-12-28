@@ -298,9 +298,7 @@ def register(server: "OpenZimMcpServer") -> None:
                     message=_ERR_NO_BRANCH,
                 )
             if view == "summary":
-                return await ops.get_entry_summary_data(
-                    zim_file_path, entry_path, compact=compact
-                )
+                return await ops.get_entry_summary_data(zim_file_path, entry_path)
             if view == "toc":
                 return await ops.get_table_of_contents_data(zim_file_path, entry_path)
             if view == "structure":

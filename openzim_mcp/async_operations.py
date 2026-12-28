@@ -231,13 +231,11 @@ class AsyncZimOperations:
         zim_file_path: str,
         entry_path: str,
         max_words: int = 200,
-        *,
-        compact: bool = False,
     ) -> "EntrySummaryResponse":
         """Structured variant of ``get_entry_summary`` (async)."""
         return await asyncio.to_thread(
             lambda: self._ops.get_entry_summary_data(
-                zim_file_path, entry_path, max_words, compact=compact
+                zim_file_path, entry_path, max_words
             )
         )
 
@@ -301,7 +299,7 @@ class AsyncZimOperations:
         cross_file: bool = False,
         limit: int = 10,
     ) -> "FindEntryResponse":
-        """Structured variant of ``find_entry_by_title`` (async)."""
+        """``find_entry_by_title_data`` (async)."""
         return await asyncio.to_thread(
             self._ops.find_entry_by_title_data,
             zim_file_path,
