@@ -254,6 +254,10 @@ class TestWhichArchive:
         far, near, low = Fit("a", 0.8), Fit("b", 0.5), Fit("c", 0.2)
         assert clear_winner([far, low]) and clear_winner([far])
         assert not clear_winner([far, near]) and not clear_winner([low])
+        # "Who invented the telephone" is not for a forum on made-up languages.
+        assert not clear_winner([Fit("a", 0.6), low]) and not clear_winner(
+            [Fit("a", 0.6)]
+        )
         assert clear_winner([Fit("a", 0.95), near])
         assert clear_winner([Fit("a", 0.5, whole=True), near])
         assert not clear_winner([])
