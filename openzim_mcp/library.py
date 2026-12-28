@@ -94,6 +94,8 @@ class About(NamedTuple):
     title: str = ""
     description: str = ""
     language: str = ""
+    # Those of ``words`` that are in its name or title.
+    called: AbstractSet[str] = frozenset()
 
     @property
     def line(self) -> str:
@@ -157,12 +159,12 @@ def subject(query: str) -> str:
 
 
 def without_its_name(text: str, about: About) -> str:
-    """``text`` without the words the archive uses for itself.
+    """``text`` without the words the archive is called by.
 
     "Berlin travel guide" asks a travel guide for Berlin. Its pages do not say
     that they are in a travel guide.
     """
-    kept = [word for word in text.split() if not described([word]) <= about.words]
+    kept = [word for word in text.split() if not described([word]) <= about.called]
     return " ".join(kept)
 
 

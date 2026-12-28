@@ -63,7 +63,7 @@ _ALSO_ON_THE_MAP = 1.5
 # Something there has the name, and so has a page of another archive.
 _MAYBE_ON_THE_MAP = 0.6
 _IS_CALLED_THAT = 0.9
-_TRAVEL = described(["travel"])
+_FOR_TRAVEL = described(["travel", "wikivoyage"])
 _DESCRIBES = ("Name", "Title", "Description", "Language", "Creator", "Scraper", "Tags")
 _MOST_METADATA = 2_000
 
@@ -86,7 +86,8 @@ def _about(archive: Archive, name: str) -> About:
         except (RuntimeError, KeyError):
             continue
         said[key] = text.decode("utf-8", errors="replace")
-    words = described([name, *(said.get(key, "") for key in _DESCRIBES[:3])])
+    called = described([name, said.get("Name", ""), said.get("Title", "")])
+    words = called | described([said.get("Description", "")])
     kind, _ = detect_archive_type(said)
     return About(
         words,
@@ -96,6 +97,7 @@ def _about(archive: Archive, name: str) -> About:
         title=said.get("Title", ""),
         description=said.get("Description", ""),
         language=said.get("Language", ""),
+        called=called,
     )
 
 
@@ -296,7 +298,7 @@ class _LibraryMixin:
             about = self._about(archive, path)
             if about.dictionary:
                 score -= DICTIONARY_LAST
-            if travel and _TRAVEL <= about.words:
+            if travel and _FOR_TRAVEL & about.words:
                 score += 0.3
             return Fit(str(path), score, (pages[0],), whole=True)
 
