@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Tuple
 import pytest
 from libzim.writer import Creator, Hint, Item, StringProvider
 
+from openzim_mcp import app_pages, transcripts
 from openzim_mcp.app_pages import full_page
 from openzim_mcp.simple_tools import SimpleToolsHandler
 from openzim_mcp.zim_operations import ZimOperations
@@ -265,12 +266,27 @@ class TestATalk:
         page = full_page(_Files({"fr.vtt": _SAID_NL}), "t", "text/html", raw)
         assert page.count(b"T</h1>") == 1
 
-    def test_a_language_without_a_known_code_goes_by_its_first_letters(self) -> None:
-        raw = (
-            b'<video><track src="en.vtt" srclang="en"><track src="ca.vtt" srclang="ca">'
+    @pytest.mark.parametrize(
+        ("language", "code", "looks_like"),
+        [
+            *(("est", "et", "es"), ("slk", "sk", "sl"), ("ces", "cs", "ce")),
+            *(("cat", "ca", "en"), ("fil", "fil", "fi"), ("nob", "nb", "no")),
+        ],
+    )
+    def test_its_language_is_not_guessed_from_two_letters(
+        self, language: str, code: str, looks_like: str
+    ) -> None:
+        """Estonian is ``est`` and ``et``, and ``es`` is Spanish."""
+        raw = "".join(
+            f'<video><track src="{c}.vtt" srclang="{c}">' for c in (looks_like, code)
         )
-        files = {"en.vtt": _SAID, "ca.vtt": _SAID_NL}
-        assert b"Onze" in full_page(_Files(files, "cat"), "t", "text/html", raw)
+        archive = _Files(
+            {f"{looks_like}.vtt": _SAID, f"{code}.vtt": _SAID_NL}, language
+        )
+        page = full_page(
+            archive, "t", "text/html", raw.replace("><video", ">").encode()
+        )
+        assert b"Onze" in page and b"Our world" not in page
 
     def test_the_next_language_stands_in_for_an_empty_file(self) -> None:
         raw = _TALK.replace('src="videos/2157/subs/subs_', 'src="s/').encode()
@@ -698,7 +714,8 @@ def test_each_video_on_a_page_has_its_own_transcript() -> None:
 def test_clips_in_one_block_are_each_followed_by_their_words() -> None:
     """One has no subtitles, one a missing file, and they differ in language."""
     raw = (
-        '<div class="reel"><p class="title lang-nl">Een</p>'
+        '<div class="reel"><p class="title lang-default">One</p>'
+        '<p class="title lang-nl">Een</p>'
         '<p class="title lang-en">One</p>'
         '<span><video><track src="nl.vtt" srclang="nl"></video></span>'
         "<span><video></video></span>"
@@ -720,6 +737,54 @@ def test_only_so_many_clips_are_transcribed() -> None:
     raw = b'<p><video><track src="a.vtt"></video></p>' * 101
     page = full_page(_Files({"a.vtt": _SAID_NL}), "x", "text/html", raw)
     assert page.count(b"<h2>Transcript</h2>") == 100
+
+
+def test_a_page_reads_only_so_much_subtitles() -> None:
+    """A small page can name the same large file any number of times."""
+    said = "WEBVTT\n\n" + "".join(
+        f"{n // 60:02}:{n % 60:02}.000 --> \n{'word ' * 9_000}\n\n" for n in range(60)
+    )
+    raw = b'<p><video><track src="a.vtt"></video></p>' * 50
+    page = full_page(_Files({"a.vtt": said}), "x", "text/html", raw)
+    assert page.count(b"<h2>Transcript</h2>") == 2
+
+
+def test_files_without_speech_count_towards_that(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parsed: List[int] = []
+
+    def paragraphs(vtt: str) -> Any:
+        parsed.append(len(vtt))
+        return transcripts.paragraphs(vtt)
+
+    monkeypatch.setattr(app_pages, "paragraphs", paragraphs)
+    archive = _Files({"a.vtt": "x" * 3_000_000, "b.vtt": _SAID})
+    tracks = '<track src="a.vtt" srclang="en">' * 500 + '<track src="b.vtt">'
+    raw = f"<video>{tracks}</video>".encode()
+    # The small one still fits.
+    assert b"Our world" in full_page(archive, "x", "text/html", raw)
+    assert parsed == [3_000_000, 3_000_000, len(_SAID)]
+
+
+def test_a_lesson_in_two_languages_keeps_both() -> None:
+    """Only a text that has a default is one text in many languages."""
+    raw = (
+        '<p class="lang-en">Good morning.</p><p class="lang-fr">Bonjour.</p>'
+        '<p class="note lang-en">Hello.</p><p class="note lang-fr">Salut.</p>'
+        '<div><video><track src="a.vtt" srclang="en"></video></div>'
+    )
+    page = full_page(_Files({"a.vtt": _SAID}), "x", "text/html", raw.encode()).decode()
+    assert "Transcript" in page
+    assert all(text in page for text in ("morning", "Bonjour", "Hello.", "Salut"))
+
+
+def test_half_a_character_does_not_lose_the_page() -> None:
+    """JSON can hold one half of an emoji, which no encoding has."""
+    record = '{"title": "Baking \\ud83d", "description": "Cookies."}'
+    archive = _Files({"videos/x.json": record})
+    raw = _shell("x", "watch/x").encode()
+    assert b"Cookies." in full_page(archive, "index/x", "text/html", raw)
 
 
 def test_a_video_straight_on_the_page_is_followed_by_its_words() -> None:
