@@ -42,6 +42,7 @@ from openzim_mcp.map_entries import (
     _Tile,
     _tiles_above,
 )
+from openzim_mcp.map_view import Drawing
 
 logger = logging.getLogger(__name__)
 
@@ -913,11 +914,13 @@ def render_nearby(
     offset: int,
     max_chars: Optional[int] = None,
     look_further: Optional[LookFurther] = None,
+    drawing: Optional[Drawing] = None,
 ) -> Optional[str]:
     """The answer to a "near" or "in" question, or ``None`` with no tile there.
 
     ``max_chars`` shortens the list, never below one row, so that the offset it
-    gives for the next page names the first place it left out.
+    gives for the next page names the first place it left out. A ``drawing``
+    gets the whole list, and is for an answer that has no such limit.
     """
     found = nearest_features(
         place.lat,
@@ -931,7 +934,7 @@ def render_nearby(
     )
     if found is None:
         return None
-    text = _render_page(question, place, found, limit, offset)
+    text = _render_page(question, place, found, limit, offset, drawing)
     while max_chars is not None and len(text) > max_chars and limit > 1:
         limit -= 1
         text = _render_page(question, place, found, limit, offset)
@@ -939,7 +942,12 @@ def render_nearby(
 
 
 def _render_page(
-    question: MapQuestion, place: NamedPlace, found: Found, limit: int, offset: int
+    question: MapQuestion,
+    place: NamedPlace,
+    found: Found,
+    limit: int,
+    offset: int,
+    drawing: Optional[Drawing] = None,
 ) -> str:
     what = question.what or "Named places"
     near = f"{place.lat:.5f}, {place.lon:.5f}"
@@ -961,14 +969,7 @@ def _render_page(
         f"{kind} ({count:,})" for kind, count in found.kinds.most_common(12) if kind
     )
     if not page:
-        if features:
-            none = f"No more {what}"
-        elif question.what and not is_kind(question.what):
-            # OpenStreetMap may have them without saying so: a restaurant is
-            # not marked Italian on a tile.
-            none = f'Nothing on the map is named or marked "{what}"'
-        else:
-            none = f"No {what} on this map"
+        none = _none_found(question, bool(features))
         lines = [f"{none}."]
         if found.radius_m is not None:
             lines = [f"{none} {within} of {near}."]
@@ -986,6 +987,8 @@ def _render_page(
         f"Nearest first, in a straight line. {shown}.",
         "",
     ]
+    if drawing is not None:
+        drawing.mark_listed(page)
     for item in page:
         kind = f" ({item.kind})" if item.kind else ""
         lines.append(
@@ -998,6 +1001,17 @@ def _render_page(
     if not question.what and kinds:
         lines += ["", f"Kinds of place to ask for: {kinds}."]
     return "\n".join(lines)
+
+
+def _none_found(question: MapQuestion, on_earlier_pages: bool) -> str:
+    what = question.what or "Named places"
+    if on_earlier_pages:
+        return f"No more {what}"
+    if question.what and not is_kind(question.what):
+        # OpenStreetMap may have them without saying so: a restaurant is not
+        # marked Italian on a tile.
+        return f'Nothing on the map is named or marked "{what}"'
+    return f"No {what} on this map"
 
 
 def render_far(question: MapQuestion, start: NamedPlace, end: NamedPlace) -> str:

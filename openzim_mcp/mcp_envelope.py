@@ -50,13 +50,16 @@ reject undeclared arguments, and the schema-budget test measures it.
 
 from __future__ import annotations
 
+import asyncio
 import difflib
 import json
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 
 import pydantic_core
+from mcp.server.apps import client_supports_apps
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.tools import ToolManager
 from mcp.shared.exceptions import MCPError
 from mcp_types import (
     INTERNAL_ERROR,
@@ -65,9 +68,16 @@ from mcp_types import (
     GetPromptResult,
     Icon,
     InputRequiredResult,
+    ListToolsResult,
     ReadResourceResult,
+)
+from mcp_types import Resource as MCPResource
+from mcp_types import (
     TextContent,
     TextResourceContents,
+)
+from mcp_types import Tool as MCPTool
+from mcp_types import (
     ToolAnnotations,
 )
 from pydantic import ValidationError
@@ -89,6 +99,12 @@ _LIVE_SCAN_URI = "zim://files"
 # cached entry read before the TTL ran out. They stay on the watcher-bounded
 # method-wide hint instead.
 _ENTRY_URI_MARKER = "/entry/"
+
+# Pages a chat opens for a tool (MCP Apps). They come with the server, and a new
+# version of it may bring a page that reads other data.
+_VIEW_SCHEME = "ui://"
+_VIEWS_TTL_MS = 60_000
+_VIEWS_WAIT_S = 3.0
 
 # The exact keys ``responses.tool_error`` always sets. Matching all three (and
 # ``error is True`` by identity, not truthiness) keeps an ordinary payload that
@@ -408,6 +424,9 @@ class EnvelopeAwareMCPServer(MCPServer):
             archive's path, or ``None`` when zero or several are loaded. Read
             only while building a rejection, never on the success path, so it
             costs a directory listing on calls that already failed.
+        views: What the tools that open a view have to show, as a line for the
+            description of each by its name. Empty when there is nothing. Asked
+            for each list of tools a client that shows views wants.
     """
 
     def __init__(
@@ -415,15 +434,19 @@ class EnvelopeAwareMCPServer(MCPServer):
         *args: Any,
         archive_read_ttl_ms: int = 0,
         sole_archive: Optional[Callable[[], Optional[str]]] = None,
+        views: Callable[[], Mapping[str, str]] = lambda: {},
         **kwargs: Any,
     ) -> None:
         """Capture the archive TTL and probe, then defer to the SDK constructor."""
+        # Made first: the SDK registers an extension's tools on construction.
+        self._view_tools = ToolManager()
         super().__init__(*args, **kwargs)
         self._archive_read_ttl_ms = archive_read_ttl_ms
         self._sole_archive = sole_archive
+        self._views = views
 
     def registered_tool_names(self) -> list[str]:
-        """The names of the tools registered so far, in registration order.
+        """The names of the tools every client is offered, in registration order.
 
         The SDK's one public enumerator is the async ``list_tools``, which
         cannot run inside ``OpenZimMcpServer.__init__``: the session harness
@@ -432,6 +455,56 @@ class EnvelopeAwareMCPServer(MCPServer):
         ``unknown_tool`` envelope reads it too).
         """
         return [tool.name for tool in self._tool_manager.list_tools()]
+
+    async def _handle_list_tools(self, ctx: Any, params: Any) -> ListToolsResult:
+        """Add the tools that open a view, for a client that can show one.
+
+        For any other they would be a second way to ask what ``zim_query``
+        answers. They cost nothing either while there is nothing to show, which
+        may change at any time, so this list is not for keeping long.
+        Overrides a private method for the reason ``_handle_read_resource``
+        gives: the public ``list_tools`` does not say who is asking.
+        """
+        result = await super()._handle_list_tools(ctx, params)
+        if not client_supports_apps(ctx):
+            return result
+        result = result.model_copy(update={"ttl_ms": _VIEWS_TTL_MS})
+        lines = await self._what_to_show()
+        if lines is None or lines:
+            views = [
+                MCPTool(
+                    name=tool.name,
+                    description="\n\n".join(
+                        part.strip()
+                        for part in (tool.description, (lines or {}).get(tool.name))
+                        if part
+                    ),
+                    input_schema=tool.parameters,
+                    annotations=tool.annotations,
+                    _meta=tool.meta,
+                )
+                for tool in self._view_tools.list_tools()
+            ]
+            result = result.model_copy(update={"tools": [*result.tools, *views]})
+        return result
+
+    async def _what_to_show(self) -> Optional[Mapping[str, str]]:
+        """What the views have to show, or ``None`` when there is no telling yet.
+
+        A client does nothing before it has the list, and the first look into
+        every archive of a large collection takes a while. It goes on after this
+        has stopped waiting, so that the next list knows.
+        """
+        look = asyncio.to_thread(self._views)
+        try:
+            return await asyncio.wait_for(look, _VIEWS_WAIT_S)
+        except TimeoutError:
+            return None
+
+    async def list_resources(self) -> list[MCPResource]:
+        """The resources to read, without the pages of the tools that open one."""
+        resources = await super().list_resources()
+        return [r for r in resources if not str(r.uri).startswith(_VIEW_SCHEME)]
 
     def _sole_archive_path(self) -> Optional[str]:
         """The lone loaded archive, or ``None`` — never raising.
@@ -464,6 +537,9 @@ class EnvelopeAwareMCPServer(MCPServer):
         without any registration site having to know about it, the same way
         ``call_tool`` centralizes the error-envelope mapping.
 
+        A tool that opens a view goes to a list of its own, because the first
+        list is what every client is offered.
+
         The lookup repeats ``Tool.from_function``'s own ``name or fn.__name__``
         because the SDK's ``add_tool`` returns ``None``. It is deliberately
         silent when that misses rather than raising during import: the guard
@@ -471,7 +547,9 @@ class EnvelopeAwareMCPServer(MCPServer):
         walks the published surface (``tests/test_schema_slimming.py``), which
         names the tool it found untrimmed instead of failing server startup.
         """
-        super().add_tool(
+        opens_view = "ui" in (meta or {})
+        add = self._view_tools.add_tool if opens_view else super().add_tool
+        add(
             fn,
             name=name,
             title=title,
@@ -482,7 +560,8 @@ class EnvelopeAwareMCPServer(MCPServer):
             structured_output=structured_output,
         )
         registered_name: str = name or str(getattr(fn, "__name__", ""))
-        registered = self._tool_manager.get_tool(registered_name)
+        manager = self._view_tools if opens_view else self._tool_manager
+        registered = manager.get_tool(registered_name)
         if registered is not None:
             registered.parameters = slim_input_schema(registered.parameters)
 
@@ -509,9 +588,10 @@ class EnvelopeAwareMCPServer(MCPServer):
         reverting to the method-wide value.
 
         Which URIs qualify is stated as an exception rather than a match
-        because every registered resource except ``zim://files`` is
-        archive-backed. ``test_every_registered_resource_has_a_deliberate_ttl``
-        fails if that stops being true. Two further carve-outs keep the long
+        because every registered resource except ``zim://files`` and the pages
+        of the tools that open a view is archive-backed.
+        ``test_every_registered_resource_has_a_deliberate_ttl`` fails if that
+        stops being true. Two further carve-outs keep the long
         TTL honest: per-entry reads (see ``_ENTRY_URI_MARKER``) and overview
         reads whose JSON body reports an error (see
         ``_is_overview_error_body``) have no invalidation story, so they stay
@@ -522,6 +602,7 @@ class EnvelopeAwareMCPServer(MCPServer):
             self._archive_read_ttl_ms <= 0
             or isinstance(result, InputRequiredResult)
             or str(params.uri) == _LIVE_SCAN_URI
+            or str(params.uri).startswith(_VIEW_SCHEME)
             or _ENTRY_URI_MARKER in str(params.uri)
             or _is_overview_error_body(result)
         ):
@@ -644,7 +725,11 @@ class EnvelopeAwareMCPServer(MCPServer):
         # Reject argument names the tool does not declare before dispatching:
         # pydantic drops them silently, so this is the only place the stray key
         # is still visible.
-        tool = self._tool_manager.get_tool(name)
+        manager = self._tool_manager
+        tool = manager.get_tool(name)
+        if tool is None:
+            manager = self._view_tools
+            tool = manager.get_tool(name)
         if tool is None:
             # An unknown *tool* name used to fall through to the SDK's
             # ``ToolError``, which reaches the client as the bare text
@@ -665,7 +750,7 @@ class EnvelopeAwareMCPServer(MCPServer):
         # ``fn_metadata.convert_result`` the base class would have used, which
         # keeps that path byte-identical to a stock server.
         try:
-            result = await self._tool_manager.call_tool(
+            result = await manager.call_tool(
                 name, arguments, context, convert_result=False
             )
         except ToolError as exc:

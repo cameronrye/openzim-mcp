@@ -1,0 +1,809 @@
+<!doctype html>
+<!--
+  The map `zim_map` opens in a chat: an MCP Apps view, run in a sandbox that can
+  reach nothing but the chat. It draws the vector tiles of an archive, which it
+  asks the server for one at a time, and loads nothing else.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Map</title>
+<style>
+  html, body { margin: 0; height: 100%; font: 13px system-ui, sans-serif; }
+  #frame { position: relative; height: 420px; overflow: hidden; border-radius: 10px; }
+  #map { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: pan-y; }
+  #map:focus-visible { outline: 2px solid #2f6fed; outline-offset: -2px; }
+  #buttons { position: absolute; right: 10px; top: 10px; display: grid; gap: 4px; }
+  button { width: 32px; height: 32px; border: 0; border-radius: 8px; font-size: 18px; line-height: 1;
+    background: #fffd; color: #222; box-shadow: 0 1px 3px #0004; cursor: pointer; }
+  #note { position: absolute; left: 10px; top: 10px; margin: 0; max-width: 70%; padding: 6px 10px;
+    border-radius: 8px; background: #fffd; color: #222; }
+  #credit { position: absolute; right: 8px; bottom: 6px; padding: 1px 5px; border-radius: 4px;
+    font-size: 10px; background: #fffb; color: #333; }
+  [hidden] { display: none !important; }
+  .full #frame { height: 100vh !important; border-radius: 0; }
+  .full #map { touch-action: none; }
+  .text #frame { height: auto !important; background: #f6f4ef; color: #333; }
+  .text #note { display: block; position: static; max-width: none; background: none; color: inherit; white-space: pre-line; }
+  .text.dark #frame { background: #1f2226; color: #d8dade; }
+</style>
+</head>
+<body>
+<div id="frame">
+  <canvas id="map" tabindex="0" role="application" aria-label="Map" hidden></canvas>
+  <div id="buttons" hidden>
+    <button id="in" aria-label="Zoom in">+</button>
+    <button id="out" aria-label="Zoom out">−</button>
+    <button id="full" hidden aria-label="Full screen">⤢</button>
+  </div>
+  <output id="note">Looking at the map…</output>
+  <div id="credit" hidden>© OpenStreetMap contributors</div>
+</div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const canvas = $("map");
+const pen = canvas.getContext("2d");
+const root = document.documentElement;
+
+// --- Talking to the chat ----------------------------------------------------
+
+const waiting = new Map();
+let lastId = 0;
+let chat = {};
+
+const send = (message) => parent.postMessage({ jsonrpc: "2.0", ...message }, "*");
+const tell = (method, params) => send({ method, params });
+const ask = (method, params) =>
+  new Promise((resolve, reject) => {
+    waiting.set(++lastId, { resolve, reject });
+    send({ id: lastId, method, params });
+  });
+
+addEventListener("message", (event) => {
+  if (event.source !== parent || !event.data) return;
+  const { id, method, params, result, error } = event.data;
+  if (method === undefined) {
+    const asked = waiting.get(id);
+    waiting.delete(id);
+    if (error) asked?.reject(error);
+    else asked?.resolve(result);
+  } else if (method === "ui/notifications/tool-result") {
+    show(params);
+  } else if (method === "ui/notifications/tool-cancelled") {
+    if (!shown) sayOnly("The map was cancelled.");
+  } else if (method === "ui/notifications/host-context-changed") {
+    adopt(params);
+  } else if (id !== undefined) {
+    const known = method === "ping" || method === "ui/resource-teardown";
+    send(known ? { id, result: {} } : { id, error: { code: -32601, message: "Method not found" } });
+  }
+});
+
+function adopt(change) {
+  chat = { ...chat, ...change };
+  if (change.containerDimensions && !isFull()) room = change.containerDimensions;
+  root.className = [dark() && "dark", isFull() && "full", !shown && said && "text"].filter(Boolean).join(" ");
+  $("full").hidden = !chat.availableDisplayModes?.includes("fullscreen");
+  $("full").setAttribute("aria-label", isFull() ? "Leave full screen" : "Full screen");
+  takeRoom();
+  redraw();
+}
+
+const TALL = 420;
+// What there is in the conversation. Full screen is as tall as it gets.
+let room = {};
+let told = 0;
+
+/** Be as tall as the text, or as the chat has room for, and tell it. */
+function takeRoom() {
+  const { height: fixed, maxHeight } = room;
+  const tall = fixed || Math.min(TALL, maxHeight || TALL);
+  $("frame").style.height = `${tall}px`;
+  const wanted = !shown && said ? Math.ceil($("note").offsetHeight) + 4 : tall;
+  if (wanted !== told) tell("ui/notifications/size-changed", { height: wanted });
+  told = wanted;
+}
+
+const isFull = () => chat.displayMode === "fullscreen";
+const dark = () => (chat.theme ? chat.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches);
+
+// --- Positions --------------------------------------------------------------
+// The world is a square of 1 by 1. `view` is its point in the middle of the page
+// and how deep the page is zoomed in: at zoom z it is 512 * 2^z pixels wide.
+
+const TILE = 512;
+const DEEPEST_TILE = 14;
+const DEEPEST_VIEW = 19;
+const view = { x: 0.5, y: 0.5, zoom: 1 };
+let shown = null;
+let said = false;
+let moved = false;
+let chosen = null;
+
+const worldX = (lon) => (lon + 180) / 360;
+function worldY(lat) {
+  // The square ends here. The poles are infinitely far away.
+  const sine = Math.sin((Math.max(-85.0511, Math.min(85.0511, lat)) * Math.PI) / 180);
+  return 0.5 - Math.log((1 + sine) / (1 - sine)) / (4 * Math.PI);
+}
+const scale = () => TILE * 2 ** view.zoom;
+const width = () => canvas.clientWidth;
+const height = () => canvas.clientHeight;
+const pageX = (x) => (x - view.x) * scale() + width() / 2;
+const pageY = (y) => (y - view.y) * scale() + height() / 2;
+
+// How close to look at one place alone, by its kind.
+const CLOSE = { __proto__: null, country: 4, state: 6, province: 6, region: 7, island: 10, city: 11, town: 13, village: 14, suburb: 14 };
+
+function show(result) {
+  const text = result?.content?.find((block) => block.type === "text")?.text ?? "";
+  const found = result?.structuredContent;
+  if (!found?.places?.length) return sayOnly(messageIn(text));
+  moved = false;
+  chosen = null;
+  said = true;
+  hideMap(false);
+  note("");
+  if (shown?.archive !== found.archive) tiles.clear();
+  // Across the date line, every place goes on the same side as the first.
+  const first = worldX(found.places[0].lon);
+  const places = found.places.map((place) => {
+    const x = worldX(place.lon);
+    return { ...place, x: x - Math.round(x - first), y: worldY(place.lat), label: place.name || place.kind };
+  });
+  const line = [];
+  for (let n = 0, lat = 0, lon = 0; n + 1 < (found.line?.length ?? 0); n += 2) {
+    lat += found.line[n];
+    lon += found.line[n + 1];
+    line.push({ x: worldX(lon / 1e5), y: worldY(lat / 1e5) });
+  }
+  shown = { archive: found.archive, places, line };
+  canvas.setAttribute("aria-label", `Map of ${places.map((place) => place.label).join(", ")}`.slice(0, 500));
+  adopt({});
+  fit();
+}
+
+function hideMap(isHidden) {
+  for (const id of ["map", "buttons", "credit"]) $(id).hidden = isHidden;
+}
+
+/** Show a text in place of the map. */
+function sayOnly(text) {
+  shown = null;
+  said = true;
+  hideMap(true);
+  note(text);
+  adopt({});
+}
+
+/** What a text written for the model says to the user. */
+function messageIn(text) {
+  let message = text.replace(/^<retrieved_archive_content>\n.*\n\n|\n<\/retrieved_archive_content>$/g, "");
+  try {
+    message = JSON.parse(text).message ?? message;
+  } catch {
+    // Not an error, which is the only thing sent as JSON.
+  }
+  const reason = message.split("**Technical Details**: ").at(-1);
+  return reason.replace(/\*\*|`/g, "").slice(0, 600);
+}
+
+function note(text) {
+  $("note").textContent = text;
+  $("note").hidden = !text;
+}
+
+/** Move the view so that everything found is on the page. */
+function fit() {
+  const spots = [...shown.places, ...shown.line];
+  const xs = spots.map((spot) => spot.x);
+  const ys = spots.map((spot) => spot.y);
+  const [west, east, north, south] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const across = Math.max(width() - 120, 50) / Math.max(east - west, 1e-9);
+  const down = Math.max(height() - 110, 50) / Math.max(south - north, 1e-9);
+  const closest = shown.places.length === 1 ? (CLOSE[shown.places[0].kind] ?? 15) : 16;
+  view.x = (west + east) / 2;
+  view.y = (north + south) / 2;
+  view.zoom = Math.max(1, Math.min(closest, Math.log2(Math.min(across, down) / TILE)));
+  redraw();
+}
+
+// --- Tiles ------------------------------------------------------------------
+
+const AT_ONCE = 6;
+const MOST_KEPT = 200;
+const MOST_KEPT_BYTES = 8_000_000;
+const PATIENCE = 20_000;
+const FORGIVEN = 10_000;
+// By "z/x/y": `state` is "wanted", "asked", "again" when it is to be wanted once
+// more, and then "ready", "none", "failed", or "late" while it may still come.
+const tiles = new Map();
+let underway = 0;
+let paints = 0;
+
+/** The tile over a cell, or the nearest above it that is here already. */
+function tileOver(z, x, y) {
+  let asked = false;
+  for (; z >= 0; z--, x >>= 1, y >>= 1) {
+    const count = 2 ** z;
+    const key = `${z}/${((x % count) + count) % count}/${y}`;
+    let tile = tiles.get(key);
+    if (!tile && !asked) tiles.set(key, (tile = { key, state: "wanted", tries: 0, bytes: 0 }));
+    if (!tile) continue;
+    tile.seen = paints;
+    if (tile.state === "failed" && performance.now() - tile.failed > FORGIVEN) {
+      Object.assign(tile, { state: "wanted", tries: 0 });
+    }
+    if (tile.state === "ready") return { tile, z, x, y };
+    // One that is not on the map leaves it to the one above.
+    if (tile.state !== "none") asked = true;
+  }
+  return null;
+}
+
+function fetchTiles() {
+  // What the page shows now comes before what it showed a moment ago.
+  const wanted = [...tiles.values()].filter((tile) => tile.state === "wanted" && tile.seen === paints);
+  while (underway < AT_ONCE && wanted.length) fetchTile(wanted.shift());
+}
+
+async function fetchTile(tile) {
+  const { archive } = shown;
+  const [z, x, y] = tile.key.split("/").map(Number);
+  tile.state = "asked";
+  underway++;
+  let waits = true;
+  const letGo = () => {
+    if (waits) underway--;
+    waits = false;
+  };
+  // A chat may be asking the user, or never answer. The others go on.
+  setTimeout(() => {
+    if (!waits) return;
+    letGo();
+    tile.state = "late";
+    sayWhatIsLost();
+    redraw();
+  }, PATIENCE);
+  try {
+    const result = await ask("tools/call", {
+      name: "zim_map_tile",
+      arguments: { zim_file_path: archive, z, x, y },
+    });
+    const text = result.content?.[0]?.text ?? "";
+    if (result.isError) failed(tile, text.includes("rate_limited") ? 5 : 3);
+    else if (text) {
+      const bytes = fromBase64(text);
+      Object.assign(tile, { layers: readTile(bytes), bytes: bytes.length, state: "ready" });
+    }
+    else tile.state = "none";
+  } catch {
+    failed(tile, 3);
+  }
+  letGo();
+  sayWhatIsLost();
+  redraw();
+}
+
+function failed(tile, mostTries) {
+  tile.tries++;
+  Object.assign(tile, { state: tile.tries < mostTries ? "again" : "failed", failed: performance.now() });
+  if (tile.state === "failed") return;
+  setTimeout(() => {
+    tile.state = "wanted";
+    redraw();
+  }, 1_000 * tile.tries);
+}
+
+function sayWhatIsLost() {
+  const states = new Set([...tiles.values()].map((tile) => tile.state));
+  const isLost = (states.has("failed") || states.has("late")) && !states.has("ready");
+  if (shown) note(isLost ? "The map could not be read, so only the places are shown." : "");
+}
+
+/** Keep to the limits. What is on the page now stays, however much that is. */
+function forgetOldTiles() {
+  const oldest = [...tiles.values()].sort((a, b) => a.seen - b.seen);
+  let bytes = oldest.reduce((sum, tile) => sum + tile.bytes, 0);
+  for (const tile of oldest) {
+    if (tile.seen === paints || (tiles.size <= MOST_KEPT && bytes <= MOST_KEPT_BYTES)) return;
+    if (tile.state === "asked") continue;
+    bytes -= tile.bytes;
+    tiles.delete(tile.key);
+  }
+}
+
+const fromBase64 = (text) => Uint8Array.from(atob(text), (letter) => letter.charCodeAt(0));
+
+// --- Reading a tile ---------------------------------------------------------
+// Mapbox Vector Tile 2.1: protocol buffers, with positions as steps from the last.
+
+const DRAWN = new Set(["landuse", "landcover", "park", "water", "waterway", "building", "transportation",
+  "transportation_name", "boundary", "place"]);
+const WRITTEN = new Set(["transportation_name", "place"]);
+const letters = new TextDecoder();
+
+/** Call `take(field, value)` for each field: a number, or the bytes of it. */
+function fields(bytes, take) {
+  let at = 0;
+  const number = () => {
+    let value = 0;
+    let unit = 1;
+    let byte;
+    do {
+      byte = bytes[at++] ?? 0;
+      value += (byte & 127) * unit;
+      unit *= 128;
+    } while (byte > 127);
+    return value;
+  };
+  while (at < bytes.length) {
+    const key = number();
+    const type = key & 7;
+    if (type === 0) {
+      take(Math.floor(key / 8), number());
+      continue;
+    }
+    const fixed = type === 1 ? 8 : 4;
+    const size = type === 2 ? number() : fixed;
+    take(Math.floor(key / 8), bytes.subarray(at, at + size));
+    at += size;
+  }
+}
+
+function numbers(bytes) {
+  const found = [];
+  let value = 0;
+  let unit = 1;
+  for (const byte of bytes) {
+    value += (byte & 127) * unit;
+    unit *= 128;
+    if (byte > 127) continue;
+    found.push(value);
+    value = 0;
+    unit = 1;
+  }
+  return found;
+}
+
+// Several times what the center of a large city takes.
+const MOST_SHAPES = 50_000;
+const MOST_NUMBERS = 1_000_000;
+const MOST_KINDS = 200;
+
+function readTile(bytes) {
+  const layers = {};
+  const room = { shapes: MOST_SHAPES, numbers: MOST_NUMBERS };
+  fields(bytes, (field, body) => {
+    if (field !== 3) return;
+    const layer = readLayer(body, room);
+    if (layer) layers[layer.name] = layer;
+  });
+  return layers;
+}
+
+function readLayer(bytes, room) {
+  const layer = { name: "", extent: 4096, features: [] };
+  const keys = [];
+  const values = [];
+  const raw = [];
+  const kinds = new Map();
+  fields(bytes, (field, body) => {
+    if (field === 1) layer.name = letters.decode(body);
+    else if (field === 2) raw.push(body);
+    else if (field === 3) keys.push(letters.decode(body));
+    else if (field === 4) values.push(readValue(body));
+    else if (field === 5) layer.extent = body || 4096;
+  });
+  if (!DRAWN.has(layer.name)) return null;
+  for (const body of raw) {
+    // A number takes one byte or more.
+    room.numbers -= body.length;
+    if (room.shapes-- <= 0 || room.numbers < 0) break;
+    let shape = 0;
+    let steps = [];
+    const tags = Object.create(null);
+    fields(body, (field, part) => {
+      if (field === 3) shape = part;
+      else if (field === 4) steps = numbers(part);
+      else if (field === 2) {
+        const pairs = numbers(part);
+        for (let n = 0; n < pairs.length; n += 2) tags[keys[pairs[n]]] = values[pairs[n + 1]];
+      }
+    });
+    if (WRITTEN.has(layer.name)) {
+      const points = [];
+      follow(steps, (x, y) => points.push([x, y]));
+      layer.features.push({ tags, points });
+      continue;
+    }
+    // All of a kind are one path. A path for each shape of a city takes gigabytes.
+    const kind = `${shape}/${tags.class}/${tags.admin_level}`;
+    if (!kinds.has(kind)) {
+      if (kinds.size === MOST_KINDS) continue;
+      kinds.set(kind, { shape, tags, path: new Path2D() });
+    }
+    const { path } = kinds.get(kind);
+    follow(steps, (x, y, isStart) => (isStart ? path.moveTo(x, y) : path.lineTo(x, y)));
+  }
+  layer.features.push(...kinds.values());
+  return layer;
+}
+
+function readValue(bytes) {
+  let value = "";
+  fields(bytes, (field, body) => {
+    if (field === 1) value = letters.decode(body);
+    else if (typeof body === "number") value = field === 6 ? unzigzag(body) : body;
+  });
+  return value;
+}
+
+const unzigzag = (number) => (number % 2 ? -(number + 1) / 2 : number / 2);
+
+/** Go along the steps of a feature: `take(x, y, isStart)` each point. */
+function follow(steps, take) {
+  let x = 0;
+  let y = 0;
+  for (let at = 0; at < steps.length; ) {
+    const command = steps[at] % 8;
+    let times = Math.floor(steps[at++] / 8);
+    // The end of a ring. Filling it closes it, and `closePath` takes longer the
+    // longer a path is: seconds for a large city.
+    if (command === 7) continue;
+    for (; times > 0 && at + 1 < steps.length; times--) {
+      x += unzigzag(steps[at++]);
+      y += unzigzag(steps[at++]);
+      take(x, y, command === 1);
+    }
+  }
+}
+
+// --- Drawing ----------------------------------------------------------------
+
+const LIGHT = { land: "#f6f4ef", wood: "#cfe3c4", grass: "#dfecd2", built: "#ebe8e2", water: "#a9cfe6",
+  building: "#dcd6cc", road: "#fff", edge: "#cfc9be", main: "#f7d488", border: "#a58fb5", text: "#333", halo: "#fffd" };
+const DARK = { land: "#1f2226", wood: "#24332a", grass: "#26302a", built: "#282b30", water: "#17344a",
+  building: "#33373d", road: "#454a52", edge: "#1a1c1f", main: "#7d6a3c", border: "#8a7f95", text: "#d8dade", halo: "#1f2226" };
+const ROAD_WIDTH = { __proto__: null, motorway: 4.5, trunk: 4, primary: 3.5, secondary: 2.8, tertiary: 2.3, minor: 1.6, service: 0.9,
+  path: 0.6, track: 0.6, rail: 0.8 };
+const PLACE_ORDER = { __proto__: null, country: 0, state: 1, city: 2, town: 3, village: 4, suburb: 5 };
+const FONT = "system-ui, sans-serif";
+let due = false;
+
+function redraw() {
+  if (due) return;
+  due = true;
+  requestAnimationFrame(paint);
+}
+
+function paint() {
+  due = false;
+  if (!shown || !width()) return;
+  paints++;
+  const dots = devicePixelRatio || 1;
+  canvas.width = width() * dots;
+  canvas.height = height() * dots;
+  pen.setTransform(dots, 0, 0, dots, 0, 0);
+  const colors = dark() ? DARK : LIGHT;
+  pen.fillStyle = colors.land;
+  pen.fillRect(0, 0, width(), height());
+  const cells = visibleTiles();
+  drawLand(cells, colors);
+  drawRoads(cells, colors);
+  drawWay();
+  drawNames(cells, colors);
+  fetchTiles();
+  forgetOldTiles();
+}
+
+function visibleTiles() {
+  const z = Math.max(0, Math.min(DEEPEST_TILE, Math.floor(view.zoom)));
+  const count = 2 ** z;
+  const [halfWide, halfHigh] = [width() / 2 / scale(), height() / 2 / scale()];
+  const found = new Map();
+  for (let x = Math.floor((view.x - halfWide) * count); x <= (view.x + halfWide) * count; x++) {
+    const top = Math.max(0, Math.floor((view.y - halfHigh) * count));
+    for (let y = top; y <= Math.min(count - 1, (view.y + halfHigh) * count); y++) {
+      const cell = tileOver(z, x, y);
+      if (cell) found.set(`${cell.z}/${cell.x}/${cell.y}`, cell);
+    }
+  }
+  return [...found.values()];
+}
+
+/** Draw the features of a layer, tile by tile, each kept inside its own. */
+function eachFeature(cells, name, draw) {
+  for (const { tile, z, x, y } of cells) {
+    const layer = tile.layers[name];
+    if (!layer) continue;
+    const size = scale() / 2 ** z;
+    const [left, top] = [pageX(x / 2 ** z), pageY(y / 2 ** z)];
+    const unit = size / layer.extent;
+    pen.save();
+    pen.beginPath();
+    pen.rect(left - 0.5, top - 0.5, size + 1, size + 1);
+    pen.clip();
+    pen.translate(left, top);
+    pen.scale(unit, unit);
+    for (const feature of layer.features) draw(feature, unit);
+    pen.restore();
+  }
+}
+
+function drawLand(cells, colors) {
+  const fill = (name, color) =>
+    eachFeature(cells, name, (feature) => {
+      const chosenColor = typeof color === "function" ? color(feature.tags) : color;
+      if (!chosenColor || feature.shape !== 3) return;
+      pen.fillStyle = chosenColor;
+      pen.fill(feature.path);
+    });
+  fill("landuse", colors.built);
+  fill("landcover", (tags) => ({ wood: colors.wood, grass: colors.grass })[tags.class]);
+  fill("park", colors.grass);
+  fill("water", colors.water);
+  eachFeature(cells, "waterway", (feature, unit) => {
+    pen.strokeStyle = colors.water;
+    pen.lineWidth = 1.5 / unit;
+    pen.stroke(feature.path);
+  });
+  fill("building", colors.building);
+}
+
+function drawRoads(cells, colors) {
+  const wider = Math.max(0.5, 1.35 ** (view.zoom - 12));
+  pen.lineCap = pen.lineJoin = "round";
+  // The edges of all of them first, so that they join where they cross.
+  for (const edges of [true, false]) {
+    eachFeature(cells, "transportation", (feature, unit) => {
+      const base = ROAD_WIDTH[feature.tags.class];
+      if (!base || feature.shape !== 2) return;
+      const wide = base * wider;
+      if (edges && wide < 2) return;
+      pen.strokeStyle = base >= 3.5 ? colors.main : colors.road;
+      if (edges || wide < 1.2) pen.strokeStyle = colors.edge;
+      pen.lineWidth = (edges ? wide + 1.5 : wide) / unit;
+      pen.stroke(feature.path);
+    });
+  }
+  eachFeature(cells, "boundary", (feature, unit) => {
+    if (feature.tags.admin_level > 4) return;
+    pen.strokeStyle = colors.border;
+    pen.lineWidth = 1 / unit;
+    pen.setLineDash([5 / unit, 4 / unit]);
+    pen.stroke(feature.path);
+    pen.setLineDash([]);
+  });
+}
+
+function drawWay() {
+  if (!shown.line.length) return;
+  for (const [color, wide] of [["#fff", 8], ["#2f6fed", 5]]) {
+    pen.beginPath();
+    shown.line.forEach((spot, n) => pen[n ? "lineTo" : "moveTo"](pageX(spot.x), pageY(spot.y)));
+    pen.strokeStyle = color;
+    pen.lineWidth = wide;
+    pen.stroke();
+  }
+}
+
+function drawPin(x, y, color) {
+  pen.beginPath();
+  pen.arc(x, y - 14, 8, Math.PI * 0.8, Math.PI * 2.2);
+  pen.lineTo(x, y);
+  pen.closePath();
+  pen.fillStyle = color;
+  pen.fill();
+  pen.strokeStyle = "#fff";
+  pen.lineWidth = 1.5;
+  pen.stroke();
+  pen.beginPath();
+  pen.arc(x, y - 14, 3, 0, 7);
+  pen.fillStyle = "#fff";
+  pen.fill();
+}
+
+function drawNames(cells, colors) {
+  // Boxes already written in: the middle, and half the width and height.
+  const taken = [];
+  const isFree = (x, y, wide, high) =>
+    !taken.some((box) => Math.abs(box.x - x) < box.wide + wide && Math.abs(box.y - y) < box.high + high);
+  const write = (text, x, y) => {
+    pen.textAlign = "center";
+    pen.textBaseline = "middle";
+    pen.lineJoin = "round";
+    pen.strokeStyle = colors.halo;
+    pen.lineWidth = 3;
+    pen.strokeText(text, x, y);
+    pen.fillStyle = colors.text;
+    pen.fillText(text, x, y);
+  };
+  const place = (text, x, y, size, bold, always) => {
+    pen.font = `${bold ? "600 " : ""}${size}px ${FONT}`;
+    const [wide, high] = [pen.measureText(text).width / 2 + 3, size * 0.7];
+    const onPage = x > wide && x < width() - wide && y > 8 && y < height() - 8;
+    if (!always && !(onPage && isFree(x, y, wide, high))) return;
+    taken.push({ x, y, wide, high });
+    write(text, x, y);
+  };
+
+  // The one that was asked about on top of the others.
+  const pins = shown.places.map((found) => ({ found, x: pageX(found.x), y: pageY(found.y) }));
+  pins.sort((a, b) => Boolean(a.found.main) - Boolean(b.found.main));
+  for (const { found, x, y } of pins) {
+    drawPin(x, y, found.main ? "#d63b3b" : "#2f6fed");
+    taken.push({ x, y: y - 12, wide: 11, high: 14 });
+  }
+  const weight = ({ found }) => (found === chosen ? 2 : 0) + (found.main ? 1 : 0);
+  for (const { found, x, y } of [...pins].sort((a, b) => weight(b) - weight(a))) {
+    place(found.label, x, y + 13, 12, true, found === chosen || found.main);
+  }
+  if (view.zoom > 14) for (const cell of cells) writeStreets(cell, taken, isFree, write);
+  writePlaces(cells, place);
+}
+
+function writeStreets({ tile, z, x, y }, taken, isFree, write) {
+  const layer = tile.layers.transportation_name;
+  if (!layer) return;
+  const onPage = ([px, py]) => [pageX((x + px / layer.extent) / 2 ** z), pageY((y + py / layer.extent) / 2 ** z)];
+  for (const feature of layer.features) {
+    const { points, tags } = feature;
+    const name = nameOf(tags);
+    if (points.length < 2 || !name) continue;
+    const middle = points.length >> 1;
+    const [a, b] = [onPage(points[middle - 1]), onPage(points[middle])];
+    const [from, to] = [onPage(points[0]), onPage(points.at(-1))];
+    const [mx, my] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    pen.font = `10.5px ${FONT}`;
+    const half = pen.measureText(name).width / 2;
+    const isShort = Math.hypot(to[0] - from[0], to[1] - from[1]) < Math.max(70, half * 1.6);
+    const again = taken.some((box) => box.name === name && Math.hypot(box.x - mx, box.y - my) < 250);
+    // Written at a slant, so its box is as high as it is wide.
+    if (isShort || again || !isFree(mx, my, half * 0.8, half * 0.5)) continue;
+    taken.push({ x: mx, y: my, wide: half * 0.8, high: Math.max(8, half * 0.5), name });
+    let slant = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    if (Math.abs(slant) > Math.PI / 2) slant += Math.PI;
+    pen.save();
+    pen.translate(mx, my);
+    pen.rotate(slant);
+    write(name, 0, 0);
+    pen.restore();
+  }
+}
+
+function writePlaces(cells, place) {
+  const names = [];
+  for (const { tile, z, x, y } of cells) {
+    const layer = tile.layers.place;
+    for (const feature of layer?.features ?? []) {
+      const { points, tags } = feature;
+      const name = nameOf(tags);
+      if (!points.length || !name) continue;
+      const order = PLACE_ORDER[tags.class] ?? 6;
+      const [px, py] = points[0];
+      const at = [pageX((x + px / layer.extent) / 2 ** z), pageY((y + py / layer.extent) / 2 ** z)];
+      names.push({ order, rank: tags.rank || 99, name, at });
+    }
+  }
+  names.sort((a, b) => a.order - b.order || a.rank - b.rank);
+  for (const { order, name, at } of names) {
+    if (order > 5 && view.zoom <= 13) continue;
+    place(name, ...at, [15, 15, 15, 13][order] ?? 11, order < 4);
+  }
+}
+
+/** A name in the reader's language, or in letters they can read, or as it is. */
+function nameOf(tags) {
+  const language = (chat.locale || "en").split("-")[0];
+  return String(tags[`name:${language}`] || tags["name:latin"] || tags.name || "");
+}
+
+// --- Moving -----------------------------------------------------------------
+
+function pan(dx, dy) {
+  view.x -= dx / scale();
+  view.y = Math.max(0, Math.min(1, view.y - dy / scale()));
+  moved = true;
+  redraw();
+}
+
+function zoom(by, x = width() / 2, y = height() / 2) {
+  const before = scale();
+  view.zoom = Math.max(1, Math.min(DEEPEST_VIEW, view.zoom + by));
+  const [dx, dy] = [x - width() / 2, y - height() / 2];
+  // What is under the pointer stays there.
+  view.x += dx / before - dx / scale();
+  view.y += dy / before - dy / scale();
+  moved = true;
+  redraw();
+}
+
+$("in").addEventListener("click", () => zoom(1));
+$("out").addEventListener("click", () => zoom(-1));
+$("full").addEventListener("click", async () => {
+  const mode = isFull() ? "inline" : "fullscreen";
+  try {
+    const answer = await ask("ui/request-display-mode", { mode });
+    adopt({ displayMode: answer?.mode ?? chat.displayMode });
+  } catch {
+    // The chat would rather not.
+  }
+});
+const key = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
+$("in").title = $("out").title = `Or hold ${key} and scroll`;
+
+canvas.addEventListener("wheel", (event) => {
+  // A map in the middle of a chat must not catch the scrolling past it. A pinch
+  // on a trackpad comes with `ctrlKey`.
+  if (!(event.ctrlKey || event.metaKey || isFull())) return;
+  event.preventDefault();
+  zoom(-event.deltaY / (event.ctrlKey && Math.abs(event.deltaY) < 50 ? 60 : 300), event.offsetX, event.offsetY);
+}, { passive: false });
+
+const fingers = new Map();
+let still = true;
+
+canvas.addEventListener("pointerdown", (event) => {
+  fingers.set(event.pointerId, { x: event.offsetX, y: event.offsetY });
+  canvas.setPointerCapture(event.pointerId);
+  still = fingers.size === 1;
+});
+canvas.addEventListener("pointermove", (event) => {
+  const last = fingers.get(event.pointerId);
+  if (!last) return;
+  const now = { x: event.offsetX, y: event.offsetY };
+  if (still && Math.hypot(now.x - last.x, now.y - last.y) < 4) return;
+  still = false;
+  fingers.set(event.pointerId, now);
+  if (fingers.size === 1) return pan(now.x - last.x, now.y - last.y);
+  const other = [...fingers].find(([id]) => id !== event.pointerId)[1];
+  const apart = (finger) => Math.max(1, Math.hypot(finger.x - other.x, finger.y - other.y));
+  // What was between the fingers stays between them.
+  pan((now.x - last.x) / 2, (now.y - last.y) / 2);
+  zoom(Math.log2(apart(now) / apart(last)), (now.x + other.x) / 2, (now.y + other.y) / 2);
+});
+canvas.addEventListener("pointerup", (event) => {
+  if (fingers.delete(event.pointerId) && still && shown) {
+    const from = (place) => Math.hypot(pageX(place.x) - event.offsetX, pageY(place.y) - 12 - event.offsetY);
+    const nearest = [...shown.places].sort((a, b) => from(a) - from(b))[0];
+    chosen = from(nearest) < 18 ? nearest : null;
+    redraw();
+  }
+});
+canvas.addEventListener("pointercancel", (event) => fingers.delete(event.pointerId));
+
+const KEYS = {
+  ArrowLeft: () => pan(80, 0),
+  ArrowRight: () => pan(-80, 0),
+  ArrowUp: () => pan(0, 80),
+  ArrowDown: () => pan(0, -80),
+  "+": () => zoom(1),
+  "=": () => zoom(1),
+  "-": () => zoom(-1),
+};
+canvas.addEventListener("keydown", (event) => {
+  if (!Object.hasOwn(KEYS, event.key) || event.ctrlKey || event.metaKey) return;
+  event.preventDefault();
+  KEYS[event.key]();
+});
+
+// Until it is moved, the map shows all that was found, whatever its size.
+new ResizeObserver(() => {
+  takeRoom();
+  if (shown && !moved) fit();
+  else redraw();
+}).observe($("frame"));
+
+ask("ui/initialize", {
+  protocolVersion: "2026-01-26",
+  appInfo: { name: "openzim-mcp-map", version: "1" },
+  appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
+}).then((answer) => {
+  tell("ui/notifications/initialized", {});
+  adopt(answer?.hostContext ?? {});
+}).catch(() => said || sayOnly("The map cannot be shown here."));
+</script>
+</body>
+</html>

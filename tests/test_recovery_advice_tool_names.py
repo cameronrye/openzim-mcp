@@ -959,7 +959,9 @@ class TestRecoveryAdviceGuardCoverage:
 
         def counts(server: OpenZimMcpServer) -> Tuple[int, int]:
             manager = server.mcp._resource_manager
-            return len(manager._resources), len(manager._templates)
+            # The page ``zim_map`` opens is there in both modes, and gives none.
+            read = [uri for uri in manager._resources if not uri.startswith("ui://")]
+            return len(read), len(manager._templates)
 
         assert counts(servers["simple"]) == (0, 0)
         assert counts(servers["advanced"]) != (0, 0)

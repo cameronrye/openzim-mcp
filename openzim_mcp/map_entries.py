@@ -464,10 +464,8 @@ def _anchor(feature: _Feature) -> Optional[Tuple[float, float]]:
 # --- Mapbox Vector Tile decoding -------------------------------------------
 
 
-def _decode_tile(
-    content: bytes, layers: Optional[Container[str]] = None
-) -> List[_Feature]:
-    """Every feature of a tile, or only those on ``layers``."""
+def unpacked(content: bytes) -> bytes:
+    """A tile without the compression some archives store it in."""
     if content.startswith(_GZIP_MAGIC):
         stream = zlib.decompressobj(wbits=31)
         content = stream.decompress(content, _MAX_TILE_BYTES)
@@ -475,6 +473,14 @@ def _decode_tile(
             raise ValueError("tile decompresses past the size cap")
     if len(content) > _MAX_TILE_BYTES:
         raise ValueError("tile is past the size cap")
+    return content
+
+
+def _decode_tile(
+    content: bytes, layers: Optional[Container[str]] = None
+) -> List[_Feature]:
+    """Every feature of a tile, or only those on ``layers``."""
+    content = unpacked(content)
     features: List[_Feature] = []
     tags = 0
     for number, layer in _fields(content):
