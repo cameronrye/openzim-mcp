@@ -466,6 +466,8 @@ zim_map(
 
 Drag to move the map. The buttons, Ctrl or ⌘ with the scroll wheel, a pinch, or `+` and `-` zoom it, and a click on a pin names the place. The map is drawn from the tiles in the archive, so it works without an internet connection. The page gets its tiles through a second tool, `zim_map_tile`, which is marked as not meant for the model. Opening a map usually takes fewer than 10 of those calls, and each costs one unit of the [rate limit](#rate-limiting). Other apps are offered neither tool, and `zim_query` answers there as before.
 
+With several maps loaded, `zim_file_path` takes the path or file name of one, or the part of its name that no other has: `malta` for `maps_en_malta_2026-05.zim`. The tool's description lists the file names of up to 10 loaded maps, so give each file a name that says what it covers. An app with an online map of its own may still use that one, so ask for the offline map when you want yours.
+
 An app that reads the list of tools only when it starts has to be started again after you add your first map. With [`OPENZIM_MCP_STATELESS_HTTP`](/openzim-mcp/docs/http-and-docker-deployment/), apps that still open a session with `initialize` are not offered the map: without a session, the server cannot tell what they can show.
 
 What these answers cannot do:

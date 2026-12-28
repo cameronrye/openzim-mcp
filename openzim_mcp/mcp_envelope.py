@@ -53,7 +53,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import json
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 
 import pydantic_core
 from mcp.server.apps import client_supports_apps
@@ -424,8 +424,9 @@ class EnvelopeAwareMCPServer(MCPServer):
             archive's path, or ``None`` when zero or several are loaded. Read
             only while building a rejection, never on the success path, so it
             costs a directory listing on calls that already failed.
-        has_views: Whether any archive has something for the tools that open a
-            view. Asked for each list of tools a client that shows views wants.
+        views: What the tools that open a view have to show, as a line for the
+            description of each by its name. Empty when there is nothing. Asked
+            for each list of tools a client that shows views wants.
     """
 
     def __init__(
@@ -433,7 +434,7 @@ class EnvelopeAwareMCPServer(MCPServer):
         *args: Any,
         archive_read_ttl_ms: int = 0,
         sole_archive: Optional[Callable[[], Optional[str]]] = None,
-        has_views: Callable[[], bool] = lambda: False,
+        views: Callable[[], Mapping[str, str]] = lambda: {},
         **kwargs: Any,
     ) -> None:
         """Capture the archive TTL and probe, then defer to the SDK constructor."""
@@ -442,7 +443,7 @@ class EnvelopeAwareMCPServer(MCPServer):
         super().__init__(*args, **kwargs)
         self._archive_read_ttl_ms = archive_read_ttl_ms
         self._sole_archive = sole_archive
-        self._has_views = has_views
+        self._views = views
 
     def registered_tool_names(self) -> list[str]:
         """The names of the tools every client is offered, in registration order.
@@ -468,11 +469,16 @@ class EnvelopeAwareMCPServer(MCPServer):
         if not client_supports_apps(ctx):
             return result
         result = result.model_copy(update={"ttl_ms": _VIEWS_TTL_MS})
-        if await self._may_have_views():
+        lines = await self._what_to_show()
+        if lines is None or lines:
             views = [
                 MCPTool(
                     name=tool.name,
-                    description=tool.description,
+                    description="\n\n".join(
+                        part.strip()
+                        for part in (tool.description, (lines or {}).get(tool.name))
+                        if part
+                    ),
                     input_schema=tool.parameters,
                     annotations=tool.annotations,
                     _meta=tool.meta,
@@ -482,18 +488,18 @@ class EnvelopeAwareMCPServer(MCPServer):
             result = result.model_copy(update={"tools": [*result.tools, *views]})
         return result
 
-    async def _may_have_views(self) -> bool:
-        """Whether there is something to show, or no telling yet.
+    async def _what_to_show(self) -> Optional[Mapping[str, str]]:
+        """What the views have to show, or ``None`` when there is no telling yet.
 
         A client does nothing before it has the list, and the first look into
         every archive of a large collection takes a while. It goes on after this
         has stopped waiting, so that the next list knows.
         """
-        look = asyncio.to_thread(self._has_views)
+        look = asyncio.to_thread(self._views)
         try:
             return await asyncio.wait_for(look, _VIEWS_WAIT_S)
         except TimeoutError:
-            return True
+            return None
 
     async def list_resources(self) -> list[MCPResource]:
         """The resources to read, without the pages of the tools that open one."""
