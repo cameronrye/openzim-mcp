@@ -121,6 +121,32 @@ _AFTER_SEARCH = r"(?:\s+for\b)?(?:\s*:\s*|\s+)"
 # "Look up" asks for the page itself, not for a list of results.
 _LOOK_UP = r"look\s+(?:up|into)\b(?=\s+\S)"
 
+# The many ways to ask about something: "do you have anything on cats". All of
+# it was looked for, and no page says "do you have anything on".
+_SOME = r"(?:(?:me|us|an?|the|some|any|all|more|your|good|other|bit|little)\s+)*"
+_KNOWLEDGE = r"(?:info(?:rmation)?|details|facts|anything|something|everything)"
+_ASKS_ABOUT = (
+    rf"^\W*(?:(?:{'|'.join(_BEFORE_A_REQUEST.split())})\b(?:['’]d\b)?[\s,]*)*"
+    r"(?:what\s+(?:do|can)\s+you\s+(?:know|have|say|tell\s+(?:me|us))\s+(?:about|on)"
+    r"|(?:(?:do|have)\s+(?:you|we)\s+(?:have|got|know)|(?:is|are)\s+there)\s+"
+    rf"{_SOME}(?:{_KNOWLEDGE}|articles?|pages?|entry|entries)\s+(?:about|on)"
+    # "Get the article about cats" is an intent of its own.
+    r"|(?!(?:get|show|read|fetch)\s+(?:(?:the|an?)\s+)?(?:article|page|entry)\b)"
+    r"(?:(?:find|get|give|show|fetch|see|read)\s+)?"
+    rf"{_SOME}(?:{_KNOWLEDGE}|article|page|entry)\s+(?:about|on)"
+    r"|(?:know|learn|hear|read|find\s+out|tell\s+(?:me|us)|teach\s+(?:me|us))\s+"
+    rf"{_SOME}(?:{_KNOWLEDGE}\s+)?about"
+    r"|read\s+up\s+(?:about|on)"
+    r"|(?:i['’]?m|(?:i\s+)?am|we\s+are|we['’]re)\s+(?:curious\s+about|interested\s+in)"
+    r"|understand)\s+(?=\S)"
+)
+# "Show me cats" too, when it asks for nothing else we know.
+_SHOW_ME = (
+    r"^\W*(?:(?:please|kindly|(?:can|could|would|will)\s+(?:you|u))\s+)*"
+    r"show\s+(?:me|us)\s+(?=\S)"
+)
+_ASKS_ABOUT_RE = re.compile(f"{_ASKS_ABOUT}|{_SHOW_ME}", re.IGNORECASE)
+
 # What may stand between a verb and what it is about: "list all the archives".
 _ALL_THE = r"(?:(?:me|all|of|the|my|your|any|available|loaded)\s+)*"
 # ``show articles about cats`` asks for cats, not for a list of what there is.
@@ -765,6 +791,15 @@ def _normalize_url_topic(topic: str) -> str:
     return segment or topic
 
 
+def asks_about(query: str) -> str:
+    """What "do you have anything on cats" is about, or nothing.
+
+    Nothing also when ``query`` is put in a way that has its own pattern.
+    """
+    lead = _ASKS_ABOUT_RE.match(query)
+    return query[lead.end() :] if lead else ""
+
+
 def _extract_tell_me_about(query: str, params: Dict[str, Any]) -> None:
     """Extract the topic from a ``tell_me_about``-shaped query.
 
@@ -821,24 +856,31 @@ def _extract_tell_me_about(query: str, params: Dict[str, Any]) -> None:
     # → disambiguation to articles titled "Tell Me About Tomorrow").
     # The caller (simple_tools) checks for empty topic and surfaces a
     # ``Topic Required`` error.
-    m = safe_regex_search(
-        r"^\s*("
-        r"tell\s+me\s+about\b|"
-        r"show\s+me\s+(?:everything|all|more)\s+(?:about|on)\b|"
-        r"everything\s+(?:about|on)\b|"
-        r"who\s+(?:is|was|are|were)\b|"
-        r"what\s+(?:is|are|was|were)\b|"
-        r"describe\b|"
-        r"explain\b|"
-        rf"{_LOOK_UP}|"
-        r"(?:(?:find|get|give|show|fetch|look\s+for)\s+"
-        r"(?:(?:me|us|all|the|some|any|more)\s+)*)?"
-        r"info(?:rmation)?\s+(?:about|on)\b"
-        r")\s*(.*?)\s*\??\s*$",
-        query,
-        re.IGNORECASE,
+    asked = asks_about(query)
+    m = (
+        None
+        if asked
+        else safe_regex_search(
+            r"^\s*("
+            r"tell\s+me\s+about\b|"
+            r"show\s+me\s+(?:everything|all|more)\s+(?:about|on)\b|"
+            r"everything\s+(?:about|on)\b|"
+            r"who\s+(?:is|was|are|were)\b|"
+            r"what\s+(?:is|are|was|were)\b|"
+            r"describe\b|"
+            r"explain\b|"
+            rf"{_LOOK_UP}|"
+            r"(?:(?:find|get|give|show|fetch|look\s+for)\s+"
+            r"(?:(?:me|us|all|the|some|any|more)\s+)*)?"
+            r"info(?:rmation)?\s+(?:about|on)\b"
+            r")\s*(.*?)\s*\??\s*$",
+            query,
+            re.IGNORECASE,
+        )
     )
-    if m:
+    if asked:
+        topic = asked.rstrip("?.,;:! ")
+    elif m:
         topic = m.group(2).strip().rstrip("?.,;:!")
     else:
         topic = query.strip().rstrip("?.,;:!")
@@ -1550,6 +1592,9 @@ class IntentParser:
             0.85,
             7,
         ),
+        (_ASKS_ABOUT, "tell_me_about", 0.85, 7),
+        # Below every other intent: "show me the links in cats".
+        (_SHOW_ME, "tell_me_about", 0.7, 2),
         # Topic ask — explicit interrogative or "tell me about" phrasing.
         # Routes to the ``tell_me_about`` handler which runs a search and,
         # when the top result is a strong title match, also fetches the

@@ -40,7 +40,12 @@ from .exceptions import (
     RegexTimeoutError,
 )
 from .image_content import as_picture
-from .intent_parser import IntentParser, _strip_quote_pair, safe_regex_sub
+from .intent_parser import (
+    IntentParser,
+    _strip_quote_pair,
+    asks_about,
+    safe_regex_sub,
+)
 from .library import listing_asked, term_asked
 from .library_routing import Choice, _LibraryRoutingMixin, ask_for_the_term, ask_instead
 from .linkgraph.reader import LinkGraphUnavailable
@@ -438,15 +443,20 @@ class SimpleToolsHandler(
     def _title_that_asks(
         self, query: str, params: Any, zim_file_path: Optional[str]
     ) -> Optional[str]:
-        """The page that has a question about a meaning for its title.
+        """The page that has the question for its title.
 
         "What is the meaning of life" is for "Meaning of life" where there is
-        such a page, and otherwise for "life" in a dictionary.
+        such a page, and otherwise for "life" in a dictionary. "Show me love"
+        can be a song.
         """
-        if not term_asked(query) or not isinstance(params, dict):
+        if not isinstance(params, dict):
             return None
-        topic = str(params.get("topic") or "")
-        names = [query, topic, re.sub(r"^the\s+", "", topic, flags=re.IGNORECASE)]
+        names = [query]
+        if term_asked(query):
+            topic = str(params.get("topic") or "")
+            names += [topic, re.sub(r"^the\s+", "", topic, flags=re.IGNORECASE)]
+        elif not asks_about(query):
+            return None
         for name in dict.fromkeys(names):
             if self._names_a_page(name, zim_file_path):
                 return name.strip(" ?.!")
