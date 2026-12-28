@@ -330,13 +330,13 @@ class TestLimits:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A tiny file can draw the same large block thousands of times."""
+        assert "Page 1<" in _page(_repeating(1)).decode()
         monkeypatch.setattr(pdf_text, "_MOST_SECONDS", 0.3)
         began = monotonic()
         page = _page(_repeating(4_900)).decode()
         assert monotonic() - began < 5
         assert "PDF, 1 page. Reading the first one took too long." in page
         assert "Page 1<" not in page
-        assert "Page 1<" in _page(_repeating(1)).decode()
 
     def test_a_preview_reads_only_the_first_pages(self) -> None:
         page = _page(make_pdf(["one"], ["two"], ["three"]), pages=2).decode()
