@@ -50,6 +50,8 @@ _QUOTES = " \t\"'“”‘’«»„?.!"
 _CLEAR = 0.9
 _CLEAR_ALONE = 0.3
 _WORTH_NAMING = 0.6
+# What a dictionary is worth less, where not the meaning of a word was asked.
+DICTIONARY_LAST = 0.3
 _PAGES_SHOWN = 3
 _OTHERS_SHOWN = 3
 _MOST_PATH = 100
@@ -179,11 +181,14 @@ def fit(
     about: About,
     pages: Sequence[Page],
     matches: int,
+    *,
+    meaning: bool = False,
 ) -> Optional[Fit]:
     """How well an archive fits, or ``None`` when it has nothing.
 
-    ``pages`` are its best, in its own order, and ``matches`` is how many
-    there are.
+    ``query`` is what to look for, without the words that ask for it.
+    ``pages`` are the archive's best, in its own order, and ``matches`` is how
+    many there are. ``meaning`` says that the meaning of a word was asked for.
     """
     asked = subject_words(query)
     if not asked or not pages:
@@ -206,7 +211,7 @@ def fit(
     score = 2 * best + named + 0.4 * common
     if about.dictionary:
         # It has a page for nearly every word, and says least about each.
-        score += 1.2 if meaning_asked(query) else -0.3
+        score += 1.2 if meaning else -DICTIONARY_LAST
     if about.is_map:
         # The question was not one for a map, which has only names to offer.
         score -= 0.5
@@ -247,8 +252,22 @@ def archive_names(archives: Sequence[str]) -> List[str]:
     ]
 
 
-def introduction(chosen: str, fits: Sequence[Fit], count: int) -> str:
-    """Which archive an answer is from, and where else there is something."""
+def _name_of(archive: str, archives: Sequence[str]) -> str:
+    """What to call one archive of a library."""
+    return dict(zip(archives, archive_names(archives))).get(archive, archive)
+
+
+def no_page_called(name: str, count: int) -> str:
+    """That no archive has a page of that name."""
+    called = _shown(name)[:_MOST_TITLE]
+    return f"None of the {count} archives has a page called `{called}`."
+
+
+def introduction(chosen: str, fits: Sequence[Fit], archives: Sequence[str]) -> str:
+    """Which archive an answer is from, and where else there is something.
+
+    ``archives`` are all there are: two of them may have the same name.
+    """
     first = next((found for found in fits if found.archive == chosen), None)
     sure = first is not None and (first.whole or first.score >= _CLEAR)
     others = [
@@ -257,17 +276,17 @@ def introduction(chosen: str, fits: Sequence[Fit], count: int) -> str:
         if found.archive != chosen
         and (found.whole or found.score >= _WORTH_NAMING or not sure)
     ][:_OTHERS_SHOWN]
-    name, *names = archive_names([chosen, *(found.archive for found in others)])
-    text = f"From `{name}`, the best match of {count} archives."
+    name = _name_of(chosen, archives)
+    text = f"From `{name}`, the best match of {len(archives)} archives."
     if others:
         also = [
-            f"`{other}`"
+            f"`{_name_of(found.archive, archives)}`"
             + (
                 f" (`{_shown(found.pages[0].path)}`)"
                 if found.pages and len(found.pages[0].path) <= _MOST_PATH
                 else ""
             )
-            for other, found in zip(names, others)
+            for found in others
         ]
         text += (
             f" Also in {', '.join(also)}: ask again with `zim_file_path` set to "
@@ -276,15 +295,18 @@ def introduction(chosen: str, fits: Sequence[Fit], count: int) -> str:
     return text + "\n\n"
 
 
-def closest(fits: Sequence[Fit], count: int) -> str:
-    """What there is when no page is plainly about the question."""
+def closest(fits: Sequence[Fit], archives: Sequence[str], name: str = "") -> str:
+    """What there is when no page is plainly about the question, or has ``name``."""
     shown = [found for found in fits if found.pages][: _OTHERS_SHOWN + 1]
-    lines = [
-        f"No page in the {count} archives is plainly about this. These hold the words:",
-        "",
-    ]
-    for name, found in zip(archive_names([found.archive for found in shown]), shown):
-        lines.append(f"**`{name}`**")
+    count = len(archives)
+    lead = f"No page in the {count} archives is plainly about this."
+    if name:
+        lead = no_page_called(name, count)
+    if not shown:
+        return lead
+    lines = [f"{lead} These hold the words:", ""]
+    for found in shown:
+        lines.append(f"**`{_name_of(found.archive, archives)}`**")
         for page in found.pages:
             lines.append(f"- `{_shown(page.path)}`: {_shown(page.title)[:_MOST_TITLE]}")
         lines.append("")
