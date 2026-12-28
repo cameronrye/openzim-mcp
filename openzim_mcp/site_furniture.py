@@ -12,7 +12,7 @@ alone when that would take most of it.
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable, Iterator, List, Set
+from typing import Any, Dict, Iterable, Iterator, List, Set, cast
 
 from bs4.element import Tag
 
@@ -32,6 +32,7 @@ _FACTS = "geocrumbs"
 
 _LONGEST_NOTICE = 5_000
 _LONGEST_TRAIL = 300
+_MOST_SKIP_LINKS = 5
 # A page of which less than this is left, and less than a quarter, was a menu.
 _ENOUGH = 500
 
@@ -54,22 +55,46 @@ def strip_site_furniture(root: Tag, *, whole_page: bool) -> None:
 
 
 def _furniture(root: Tag, whole_page: bool) -> Iterator[Tag]:
-    for tag in root.find_all(True):
+    tags = root.find_all(True)
+    # Asked of each tag in turn, a page of nested ones would take ages.
+    titled = _holders(tag for tag in tags if tag.name == "h1")
+    headed = _holders(tag for tag in tags if tag.name in _HEADINGS)
+    pressable = _holders(tag for tag in tags if _is_button(tag))
+    trails: Dict[int, Tag] = {}
+    found: Set[int] = set()
+    for tag in tags:
+        if id(tag.parent) in found:
+            # It goes with the one around it.
+            found.add(id(tag))
+            continue
         names = _names(tag)
         if (
             _is_closed_dialog(tag)
-            or _is_cookie_notice(tag, names)
+            or (id(tag) in pressable and _is_cookie_notice(tag, names))
             or _is_unseen_link(tag)
-            or _is_site_header(tag, whole_page)
-            or (whole_page and _is_menu(tag))
+            or (id(tag) not in headed and _is_site_header(tag, whole_page))
+            or (whole_page and id(tag) not in titled and _is_menu(tag))
         ):
+            found.add(id(tag))
             yield tag
         elif "breadcrumb" in names and _FACTS not in names:
-            trail = _trail(tag)
-            if trail is not None:
-                yield trail
+            block = _block(tag)
+            if block is not None:
+                trails[id(block)] = block
+    yield from (block for block in trails.values() if _is_short(block, _LONGEST_TRAIL))
     if whole_page:
         yield from _skip_links(root)
+
+
+def _holders(tags: Iterable[Tag]) -> Set[int]:
+    """Every element that has one of ``tags`` inside, by its identity."""
+    holders: Set[int] = set()
+    for tag in tags:
+        for parent in tag.parents:
+            if id(parent) in holders:
+                break
+            holders.add(id(parent))
+    return holders
 
 
 def _outermost(found: Iterable[Tag]) -> List[Tag]:
@@ -100,14 +125,18 @@ def _length(node: Tag) -> int:
     return sum(map(len, node.stripped_strings))
 
 
-def _is_longer(node: Tag, most: int) -> bool:
-    """Whether ``node`` has more text than that, without reading all of it."""
+def _is_short(node: Tag, most: int) -> bool:
+    """Whether ``node`` has no more text than that, without reading all of it."""
     length = 0
     for text in node.stripped_strings:
         length += len(text)
         if length > most:
-            return True
-    return False
+            return False
+    return True
+
+
+def _is_button(tag: Tag) -> bool:
+    return tag.name in ("button", "input") or _attribute(tag, "role") == "button"
 
 
 def _is_closed_dialog(tag: Tag) -> bool:
@@ -118,26 +147,22 @@ def _is_closed_dialog(tag: Tag) -> bool:
 
 
 def _is_cookie_notice(tag: Tag, names: str) -> bool:
-    """A block named for one that has something to press."""
+    """A block named for one, when it has something to press."""
     if tag.name in _PAGE or not _COOKIES.search(names) or not _NOTICE.search(names):
         return False
-    pressed = tag.select_one("button, input, [role=button]")
-    return pressed is not None and not _is_longer(tag, _LONGEST_NOTICE)
+    return _is_short(tag, _LONGEST_NOTICE)
 
 
 def _is_menu(tag: Tag) -> bool:
-    if tag.name != "nav" and _attribute(tag, "role").lower() != "navigation":
-        return False
-    return tag.find("h1") is None
+    """A menu, unless it has the title of the page."""
+    return tag.name == "nav" or _attribute(tag, "role").lower() == "navigation"
 
 
 def _is_site_header(tag: Tag, whole_page: bool) -> bool:
-    """The header of the site, not that of a page or of a post in a list."""
-    if _attribute(tag, "role").lower() != "banner" and not (
+    """The header of the site. That of a page or a post has a heading."""
+    return _attribute(tag, "role").lower() == "banner" or (
         whole_page and tag.name == "header"
-    ):
-        return False
-    return tag.find(_HEADINGS) is None
+    )
 
 
 def _is_unseen_link(tag: Tag) -> bool:
@@ -146,18 +171,18 @@ def _is_unseen_link(tag: Tag) -> bool:
         tag.name == "a"
         and _attribute(tag, "aria-hidden") == "true"
         and tag.find(True) is None
-        and not _is_longer(tag, 0)
+        and _is_short(tag, 0)
     )
 
 
-def _trail(tag: Tag) -> Tag | None:
-    """The block that is a trail of links, from ``tag`` or an item of it."""
+def _block(tag: Tag) -> Tag | None:
+    """The block that ``tag``, a trail of links or an item of one, stands in."""
     node: Any = tag
     while node.name not in _BLOCKS:
         node = node.parent
         if node is None or node.name in _PAGE:
             return None
-    return None if _is_longer(node, _LONGEST_TRAIL) else node
+    return cast(Tag, node)
 
 
 def _skip_links(root: Tag) -> Iterator[Tag]:
@@ -168,6 +193,8 @@ def _skip_links(root: Tag) -> Iterator[Tag]:
         link = text.find_parent("a")
         target = _attribute(link, "href") if link else ""
         if link is None or not target.startswith("#") or id(link) in seen:
+            return
+        if len(seen) == _MOST_SKIP_LINKS:
             return
         seen.add(id(link))
         half = half or _length(root) // 2

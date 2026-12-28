@@ -54,6 +54,10 @@ def _text(body: str) -> str:
             '<div class="CookieConsent"><p>Biscotti</p><a role="button">Si</a></div>',
             "Si",
         ),
+        (
+            '<form id="cookie-settings"><p>Biscotti</p><input type="submit"></form>',
+            "Biscotti",
+        ),
         (_TOP, "Health"),
         (_MENU, "Money"),
         ('<div role="navigation"><a href="/x">Users</a></div>', "Users"),
@@ -147,9 +151,18 @@ def test_a_short_page_under_a_long_menu() -> None:
     assert _text(f"<nav>{links}</nav>{note}").startswith("Dogs bark.")
 
 
-def test_a_menu_in_a_header_counts_once() -> None:
-    menu = f"<header><nav>{'Dog breeds ' * 28}</nav></header>"
+@pytest.mark.parametrize(
+    "around", ["<header>{}</header>", "<div class='breadcrumb'>{}</div>"]
+)
+def test_a_menu_in_other_furniture_counts_once(around: str) -> None:
+    menu = around.format(f"<nav>{'Dog breeds ' * 27}</nav>")
     assert _text(f"{menu}<p>{'Dogs bark. ' * 32}</p>").startswith("Dogs bark.")
+
+
+def test_two_links_past_the_menus() -> None:
+    skips = "".join(f'<a href="#c">{to}</a>' for to in ("To content", "To the text"))
+    text = _text(f'{skips}<div id="c"><h1>Dog rules</h1>{_PROSE}</div>')
+    assert text.startswith("# Dog rules")
 
 
 def test_a_page_that_says_it_shows_a_notice_is_not_the_notice() -> None:
@@ -209,10 +222,13 @@ def test_a_large_page_is_not_slowed_down() -> None:
     crumbs = "<div>" + "<span class='breadcrumb'>x</span>" * 8_000 + "</div>"
     notice = "<div id='cookie-banner'><button></button>"
     notices = notice * 200 + "<i>x</i>" * 4_000 + "</div>" * 200
+    no_notices = notices.replace("<button></button>", "")
+    skips = "<a href='#c'>b</a>" * 4_000 + f"<div id='c'>{_PROSE * 400}</div>"
     deep = "<div><header>" * 300 + "x" + "</header></div>" * 300
     links = "<a href='#a'>b</a>" * 4_000
-    for body in (crumbs, notices, deep, links, _MENU * 2_000):
+    for body in (crumbs, notices, no_notices, deep, links, skips, _MENU * 2_000):
         soup = BeautifulSoup(f"<body>{body}{_PROSE}</body>", "html.parser")
         started = time.perf_counter()
         select_main_content(soup)
-        assert time.perf_counter() - started < 3
+        # Ten times that, where the tests are watched for coverage.
+        assert time.perf_counter() - started < 3, body[:40]
