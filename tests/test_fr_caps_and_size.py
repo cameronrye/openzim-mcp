@@ -269,36 +269,28 @@ class TestCompactCapKeepsMarkdownListings:
 # fid 45 — the binary intent must not hand back corrupt base64
 # ---------------------------------------------------------------------------
 
-_JPEG = (
-    b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
-    + bytes(range(256)) * 40
-    + b"\xff\xd9"
-)
+_PDF = b"%PDF-1.4\n" + bytes(range(256)) * 40 + b"%%EOF"
 
 
-def _binary_payload() -> str:
-    return json.dumps(
-        {
-            "path": "iep.utm.edu/wp-content/media/anselm.jpg",
-            "title": "iep.utm.edu/wp-content/media/anselm.jpg",
-            "mime_type": "image/jpeg",
-            "size": len(_JPEG),
-            "size_human": "10.05 KB",
-            "encoding": "base64",
-            "data": base64.b64encode(_JPEG).decode("ascii"),
-            "truncated": False,
-            "_meta": {"chars": 1, "truncated": False, "tokens_est": 1},
-        },
-        indent=2,
-        ensure_ascii=False,
-    )
+def _binary_payload() -> Dict[str, Any]:
+    return {
+        "path": "iep.utm.edu/wp-content/media/anselm.pdf",
+        "title": "iep.utm.edu/wp-content/media/anselm.pdf",
+        "mime_type": "application/pdf",
+        "size": len(_PDF),
+        "size_human": "10.01 KB",
+        "encoding": "base64",
+        "data": base64.b64encode(_PDF).decode("ascii"),
+        "truncated": False,
+        "_meta": {"chars": 1, "truncated": False, "tokens_est": 1},
+    }
 
 
 class TestBinaryIntentTruncation:
     def test_base64_that_ships_is_decodable_and_declared_truncated(self) -> None:
-        handler = _make_handler(get_binary_entry=_binary_payload())
+        handler = _make_handler(get_binary_entry_data=_binary_payload())
         out = handler.handle_zim_query(
-            "get binary content of iep.utm.edu/wp-content/media/anselm.jpg",
+            "get binary content of iep.utm.edu/wp-content/media/anselm.pdf",
             options={"compact": True},
         )
 
@@ -309,15 +301,15 @@ class TestBinaryIntentTruncation:
         # Positive: what shipped decodes cleanly and is a real prefix of the
         # source bytes. Pre-fix this raised binascii.Error / lost a byte.
         decoded = base64.b64decode(data, validate=True)
-        assert _JPEG.startswith(decoded)
+        assert _PDF.startswith(decoded)
         # Negative: the payload no longer claims to be complete.
         assert payload["truncated"] is True
-        assert payload["size"] == len(_JPEG)
+        assert payload["size"] == len(_PDF)
 
     def test_footer_does_not_offer_a_cursor_for_a_byte_fetch(self) -> None:
-        handler = _make_handler(get_binary_entry=_binary_payload())
+        handler = _make_handler(get_binary_entry_data=_binary_payload())
         out = handler.handle_zim_query(
-            "get binary content of iep.utm.edu/wp-content/media/anselm.jpg",
+            "get binary content of iep.utm.edu/wp-content/media/anselm.pdf",
             options={"compact": True},
         )
         assert "Pass `compact=False` to opt out of size caps." in out

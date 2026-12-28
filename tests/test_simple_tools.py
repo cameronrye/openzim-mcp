@@ -448,9 +448,11 @@ class TestSimpleToolsHandler:
         mock.search_with_filters_with_canonical_splice.return_value = (
             "Filtered search results"
         )
-        mock.get_binary_entry.return_value = (
-            '{"path": "I/image.png", "mime_type": "image/png", "size": 1234}'
-        )
+        mock.get_binary_entry_data.return_value = {
+            "path": "I/image.png",
+            "mime_type": "image/png",
+            "size": 1234,
+        }
         return mock
 
     @pytest.fixture
@@ -639,14 +641,14 @@ class TestSimpleToolsHandler:
         result = handler.handle_zim_query(
             'get binary content from "I/image.png"', "/test/file.zim"
         )
-        mock_zim_operations.get_binary_entry.assert_called_once()
+        mock_zim_operations.get_binary_entry_data.assert_called_once()
         assert "I/image.png" in result
 
     def test_handle_binary_media_keyword(self, handler, mock_zim_operations):
         """Test handling binary queries with media type keywords."""
         result = handler.handle_zim_query("extract image I/logo.png", "/test/file.zim")
-        mock_zim_operations.get_binary_entry.assert_called_once()
-        assert "image.png" in result or mock_zim_operations.get_binary_entry.called
+        mock_zim_operations.get_binary_entry_data.assert_called_once()
+        assert "image.png" in result
 
     def test_handle_binary_missing_path(self, handler, mock_zim_operations):
         """Test binary query without entry path returns error message."""

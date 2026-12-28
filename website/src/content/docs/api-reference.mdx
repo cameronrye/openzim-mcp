@@ -193,7 +193,8 @@ it looks — the traps are called out below the table.
 | Browse a namespace | "browse namespace C with limit 10" | A sampled page of entries | 50 |
 | Walk a namespace | "walk namespace M", "enumerate namespace C" | Deterministic cursor-paginated iteration | 200 |
 | Batch fetch | "get articles C/Ant, C/Bee" | Several entries in one call. The values must be **path-shaped** — bare titles reach the intent but extract nothing and return "Missing Entry Paths" | — |
-| Binary content | "get image Logo.png", "download pdf Manual.pdf", "raw content for File.pdf" | Base64 payload with its native MIME type | — |
+| Images | "get image Logo.png", "show me the picture I/Logo.png" | The picture itself, as MCP image content, with a short description. A path is case-sensitive | — |
+| Other files | "download pdf Manual.pdf", "raw content for File.pdf" | Base64 payload with its native MIME type | — |
 
 **Phrasings that trip people up:**
 
@@ -410,7 +411,7 @@ Exactly one of these four branch selectors must be set:
 | Single-entry (article body) | `entry_path="..."` | `EntryResponse` dict — `{path, title, content, _meta}` plus `content_type`, `requested_path`, `content_offset` and `total_chars` when they apply |
 | Single-entry view modes | `entry_path="..."` + `view="summary"` / `"toc"` / `"structure"` | Structured response (summary / TOC tree / headings) |
 | Batch | `entry_paths=[...]` (up to 50) | `{results, succeeded, failed}` — per-entry success/error |
-| Binary | `entry_path="..."` + `binary=True` | `{path, title, mime_type, size, encoding, data}` (base64) |
+| Binary | `entry_path="..."` + `binary=True` | An image the model can look at, or `{path, title, mime_type, size, encoding, data}` (base64) for any other file |
 | Main page | `main_page=True` | Archive main page entry |
 
 The four branches are **mutually exclusive**. Setting more than one (e.g. `entry_path` + `entry_paths`, or `main_page` + `view="summary"`) returns a `ToolErrorPayload` with `operation="invalid_path_combination"`.
@@ -418,10 +419,26 @@ The four branches are **mutually exclusive**. Setting more than one (e.g. `entry
 | Parameter | Notes |
 |-----------|-------|
 | `view` | `"full"` (default; article body), `"summary"` (opening paragraph), `"toc"` (hierarchical TOC), `"structure"` (headings + section anchors). Combining a non-`"full"` `view` with `binary=True` or `main_page=True` is **rejected** with `operation="invalid_path_combination"`, not silently ignored |
-| `binary` | When `True`, returns raw bytes (base64) with native MIME type. Default per-entry cap 10,000,000 bytes (10 MB decimal, not 10 MiB) |
+| `binary` | When `True`, returns the entry's bytes. See [Images and other files](#images-and-other-files). Default per-entry cap 10,000,000 bytes (10 MB decimal, not 10 MiB) |
 | `max_content_length` | Per-entry char cap, min 1 (the `OPENZIM_MCP_CONTENT__MAX_CONTENT_LENGTH` config field has its own ≥ 100 floor) |
 | `content_offset` | Page through long articles without re-fetching the prefix. Honored on a single-entry `view="full"` call only — batch, binary, main-page and the non-`"full"` views have no second page, so a non-zero value there is **rejected** with `operation="invalid_path_combination"` rather than dropped |
 | `compact` | Compact-mode prose (default `False` — preserves legacy byte-identical behavior; a default flip was considered and explicitly deferred for lack of adoption telemetry) |
+
+#### Images and other files
+
+With `binary=True`, a PNG, JPEG, GIF or WebP comes back as two content blocks: a
+JSON description (`path`, `title`, `mime_type`, `size`), then the picture as MCP
+image content, which a model can look at. The type on the picture is read from
+its bytes, because archives sometimes keep a `.png` name on a file that was
+re-encoded as WebP.
+
+Every other type, including SVG, AVIF and PDF, comes back as JSON with base64
+`data` and `encoding: "base64"`.
+
+Over the size cap you get the description with `truncated: true` and a message
+saying how to raise it. Model APIs also limit the size of one image, often to 5
+or 10 MB once encoded, so lower `max_content_length` if your client passes large
+images on without shrinking them.
 
 **Smart retrieval:** if direct path access fails, single-entry mode falls back through a five-step ladder (see [Smart retrieval](/openzim-mcp/docs/smart-retrieval/)); resolved paths are cached. When fallback resolves to a different path, the response carries a `requested_path` key alongside `path`.
 
@@ -823,7 +840,7 @@ The full mechanical mapping. Every v1 tool name in this table is intentional —
 | `get_search_suggestions(path, prefix)` | `zim_search(prefix, zim_file_path=path, mode="suggest")` | autocomplete-style prefix |
 | `get_zim_entry(path, entry_path)` | `zim_get(path, entry_path=entry_path)` | smart-retrieval fallback on miss |
 | `get_zim_entries(path, entries)` | `zim_get(path, entry_paths=entries)` | up to 50 per call; per-entry cost |
-| `get_binary_entry(path, entry_path)` | `zim_get(path, entry_path=entry_path, binary=True)` | base64 wire payload, 10,000,000-byte default cap |
+| `get_binary_entry(path, entry_path)` | `zim_get(path, entry_path=entry_path, binary=True)` | images as image content, other files as base64; 10,000,000-byte default cap |
 | `get_entry_summary(path, entry_path)` | `zim_get(path, entry_path=entry_path, view="summary")` | one of four view modes |
 | `get_table_of_contents(path, entry_path)` | `zim_get(path, entry_path=entry_path, view="toc")` | one of four view modes |
 | `get_article_structure(path, entry_path)` | `zim_get(path, entry_path=entry_path, view="structure")` | one of four view modes |

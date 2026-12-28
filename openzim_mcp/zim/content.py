@@ -1881,11 +1881,11 @@ class _ContentMixin:
         max_size_bytes: Optional[int] = None,
         include_data: bool = True,
     ) -> "BinaryEntryResponse":
-        """Structured variant of ``get_binary_entry``.
+        """Read an entry's bytes, with what the archive says about them.
 
-        Returns the result dict directly (not a JSON string) so MCP tools
-        can hand it straight to the SDK's structured-content path. The
-        ``data`` field, when populated, remains a base64-encoded string.
+        The ``data`` field, when populated, is a base64-encoded string;
+        ``image_content.as_picture`` turns an image into something a model
+        can look at.
 
         Args:
             zim_file_path: Path to the ZIM file
@@ -2050,40 +2050,6 @@ class _ContentMixin:
             logger.error(f"Binary entry retrieval failed for {entry_path}: {e}")
             raise OpenZimMcpArchiveError(f"Failed to retrieve binary entry: {e}") from e
 
-    def get_binary_entry(
-        self,
-        zim_file_path: str,
-        entry_path: str,
-        max_size_bytes: Optional[int] = None,
-        include_data: bool = True,
-    ) -> str:
-        """Legacy JSON-string variant of ``get_binary_entry_data``.
-
-        Retrieve binary content from a ZIM entry.
-
-        This method returns raw binary content encoded in base64, enabling
-        integration with external tools for processing embedded media like
-        PDFs, videos, and images.
-
-        Args:
-            zim_file_path: Path to the ZIM file
-            entry_path: Entry path, e.g., 'I/image.png' or 'C/document.pdf'
-            max_size_bytes: Maximum size of content to return (default: 10MB)
-            include_data: If True, include base64-encoded data; if False, metadata only
-
-        Returns:
-            JSON string containing binary content metadata and optionally the data
-
-        Raises:
-            OpenZimMcpArchivePathError: If the ZIM file is missing or not an archive
-            OpenZimMcpArchiveError: If entry retrieval fails
-        """
-        return _json(
-            self.get_binary_entry_data(
-                zim_file_path, entry_path, max_size_bytes, include_data
-            )
-        )
-
     def _format_binary_response(
         self,
         meta: Dict[str, Any],
@@ -2091,7 +2057,7 @@ class _ContentMixin:
         max_size_bytes: int,
         data: Optional[str],
     ) -> Dict[str, Any]:
-        """Build the response dict for get_binary_entry from cached/fresh metadata."""
+        """Build the response dict for get_binary_entry_data from cached/fresh metadata."""
         result: Dict[str, Any] = dict(meta)
         size = meta["size"]
         if include_data:

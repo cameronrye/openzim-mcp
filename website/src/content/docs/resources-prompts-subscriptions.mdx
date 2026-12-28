@@ -99,7 +99,7 @@ Charset parameters (`text/html; charset=utf-8`) are stripped before reporting; o
 | Native MIME type | yes | wraps article body in markdown envelope |
 | Smart-retrieval fallback | no — direct path only, must know exact path | yes — search-derived term fallback |
 | Truncation / `max_content_length` | fixed 256 KiB cap — text truncated with a notice pointing at `zim_get(content_offset=...)`; binaries over the cap are rejected (use `zim_get(binary=True)`) | yes — configurable |
-| Binary content with metadata wrapping | bare bytes only | use `zim_get(binary=True)` for the `{path, title, mime_type, size, encoding, data}` envelope |
+| Binary content with metadata wrapping | bare bytes only | use `zim_get(binary=True)`: an image comes with a description, any other file as `{path, title, mime_type, size, encoding, data}` |
 
 For LLM workflows that need processed text + smart fallback, prefer the tool. For "render this entry" workflows, prefer the resource.
 

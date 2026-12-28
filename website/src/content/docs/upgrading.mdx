@@ -1,6 +1,6 @@
 ---
 title: Upgrading
-summary: What breaks between versions and what to do about it — the sse transport removed in v4, the v3.5 sidecar rebuild, v2 to v3, and the v1 to v2 mapping.
+summary: What breaks between versions and what to do about it — the sse transport removed and images as images in v4, the v3.5 sidecar rebuild, v2 to v3, and the v1 to v2 mapping.
 group: Operate
 sidebar_order: 6
 ---
@@ -46,6 +46,26 @@ the change up by itself. Answers do not change.
 Sending one now, even as `null`, returns an `unknown_argument` error that names
 the replacement. `compact_budget` still works on `zim_query`, and `cursor` on
 `zim_query`, `zim_browse` and `zim_links`.
+
+### Images arrive as images
+
+**Who is affected:** scripts that read an image out of
+`zim_get(binary=True)`, or out of `zim_query("get image ...")`. A model needs no
+change, and can now see the picture.
+
+A PNG, JPEG, GIF or WebP used to come back as base64 in the JSON field `data`.
+It is now a separate MCP image content block after the JSON, which keeps the
+other fields and no longer has `data` or `encoding`:
+
+```python
+described, image = result.content
+json.loads(described.text)["size"]   # path, title, mime_type, size as before
+base64.b64decode(image.data)         # was json.loads(...)["data"]
+image.mime_type                      # read from the bytes, not from the archive
+```
+
+PDFs, SVG, AVIF, audio, video and everything else keep `data` as before. An
+image over the size cap still returns its description only.
 
 ## v3.4 → v3.5
 
