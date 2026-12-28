@@ -214,6 +214,82 @@ class TestACommandStillIs:
         assert (got, found["entry_path"]) == ("structure", "berlin")
 
 
+class TestAskingAboutSomething:
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "what do you know about cats",
+            "what do you know about cats?",
+            "do you have anything on cats",
+            "Do you have any information about cats?",
+            "any info on cats?",
+            "I'd like to know about cats",
+            "I would like to learn more about cats.",
+            "i want to know everything about cats",
+            "Please help me find information about cats.",
+            "I need an article on cats",
+            "get me the article on cats",
+            "is there an article about cats",
+            "is there anything on cats",
+            "can you tell me more about cats",
+            "tell me something about cats",
+            "give me some facts about cats",
+            "I need to read up on cats",
+            "hi, can u give me info on cats",
+            "I'm curious about cats",
+            "I am interested in cats",
+            "find out about cats",
+            "help me understand cats",
+            "teach me about cats",
+            "show me cats",
+            "please show me cats",
+        ],
+    )
+    def test_only_the_subject_is_looked_for(self, query: str) -> None:
+        intent, params, _ = IntentParser.parse_intent(query)
+        assert (intent, params.get("topic")) == ("tell_me_about", "cats")
+
+    def test_the_subject_is_left_as_it_is(self) -> None:
+        asked = _asked("any info on the war on drugs and what is known about it")
+        assert asked == "the war on drugs and what is known about it"
+        assert _asked("what do you know about how to read music") == "how to read music"
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "what is on television",
+            "the war on drugs",
+            "how to get on Broadway",
+            "all about Eve",
+            "what about Bob",
+            "much ado about nothing",
+            "to have and have not",
+            "information theory",
+            "something wicked this way comes",
+            "I know why the caged bird sings",
+            "read only memory",
+            "you only live twice",
+        ],
+    )
+    def test_a_topic_that_begins_like_a_request(self, query: str) -> None:
+        kept = query.lower().removeprefix("the ").removeprefix("what is ")
+        assert _asked(query).lower().removeprefix("the ") == kept
+
+    @pytest.mark.parametrize(
+        ("query", "intent"),
+        [
+            ("find articles about cats", "search"),
+            ("show me the links in cats", "links"),
+            ("show me the table of contents of cats", "toc"),
+            ("get me a summary of cats", "summary"),
+            ("give me the structure of cats", "structure"),
+            ("I want to search for cats", "search"),
+        ],
+    )
+    def test_other_requests_are_still_those(self, query: str, intent: str) -> None:
+        assert IntentParser.parse_intent(query)[0] == intent
+
+
 def _write(folder: Path, name: str, pages: Dict[str, str]) -> None:
     rows = [
         (title.replace(" ", "_"), title, HTML, f"<h1>{title}</h1><p>{body}</p>")
@@ -236,6 +312,8 @@ class TestATitleIsATopic:
         "Meaning": "What a word stands for.",
         "Define the Great Line": "An album of 2006.",
         "Look": "To use the eyes.",
+        "Tell Me About Tomorrow": "A play of 1954.",
+        "Show Me Berlin": "A song.",
     }
 
     @pytest.mark.parametrize("several", [False, True])
@@ -253,6 +331,10 @@ class TestATitleIsATopic:
             ("Define the Great Line", "An album of 2006"),
             ("the meaning of encounter", "A meeting."),
             ("define look", "To use the eyes"),
+            ("tell me about tomorrow", "A play of 1954"),
+            ("Show me Berlin", "A song"),
+            ("show me Encounter", "A meeting."),
+            ("any info on Berlin?", "The capital of Germany"),
             ("look up Berlin", "The capital of Germany"),
             ("can you look up Berlin", "The capital of Germany"),
             ("Can you look up Berlin for me?", "The capital of Germany"),
