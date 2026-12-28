@@ -3466,8 +3466,9 @@ class SimpleToolsHandler(
                 backend_suggestions.append(
                     {"type": "cross_intent_tell_me_about", "value": truncated}
                 )
+                hint = f"\n\n_Note: {meta['hint']}_" if meta.get("hint") else ""
                 return _HandlerResult(
-                    body=f'No results for "{display_query}".',
+                    body=f'No results for "{display_query}".{hint}',
                     reason=meta.get("reason", "0_hits"),
                     suggestions=backend_suggestions,
                 )

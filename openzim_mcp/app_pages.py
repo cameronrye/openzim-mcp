@@ -44,6 +44,7 @@ _MOST_LISTED = 100
 _PAGE_BLOCKS = frozenset({"body", "main", "article", "[document]"})
 
 _PDF = "application/pdf"
+_TRANSCRIPT = "<h2>Transcript</h2>"
 
 # ``URL='../index.html#/watch/<slug>?list=...'``
 _ROUTE = re.compile(
@@ -110,6 +111,35 @@ def full_page(
     except Exception as e:
         logger.warning("could not fill in %s: %s", path, e)
         return raw
+
+
+def inner_text(
+    archive: Any, path: str, mime: str, raw: bytes
+) -> Optional[Tuple[str, List[Tuple[str, str]]]]:
+    """What a search of the archive misses in this entry, or ``None``.
+
+    The title, and passages of text, each with its place: a time or a page.
+    The first has no place and says what the video or document is.
+    """
+    if mime.startswith(_PDF):
+        title, about = _pdf_record(archive, path)
+        known = (title, _str(about, "aut"), _str(about, "dsc"))
+        pages = [(f"Page {number}", text) for number, text in read_pdf(raw).pages]
+        return title, [("", " ".join(filter(None, known))), *pages]
+    page = _filled_in(archive, path, raw)
+    if page is None or _TRANSCRIPT not in page:
+        return None
+    soup = BeautifulSoup(page, HTML_PARSER)
+    said = []
+    for heading in soup.find_all("h2", string="Transcript"):
+        for paragraph in heading.find_next_siblings("p"):
+            time = paragraph.find("b", recursive=False)
+            if time is None:
+                break
+            at = f"At {time.extract().get_text()}"
+            said.append((at, paragraph.extract().get_text(" ", strip=True)))
+    title = str(archive.get_entry_by_path(path).title)
+    return title, [("", soup.get_text(" ", strip=True)), *said]
 
 
 def _filled_in(archive: Any, path: str, raw: bytes) -> Optional[str]:
@@ -246,7 +276,7 @@ def _transcript(archive: Any, subtitles: Sequence[Subtitle]) -> Tuple[str, str]:
             named = [f"{escape(first)} (<code>{escape(at)}</code>)"]
             named += [escape(other) for other, _ in others[1:]]
             also = f"<p>Also in {', '.join(named)}.</p>"
-        return code, f"<h2>Transcript</h2>{body}{also}"
+        return code, f"{_TRANSCRIPT}{body}{also}"
     return "", ""
 
 
@@ -533,14 +563,7 @@ def _library_page(archive: Any, path: str, root: str) -> Optional[str]:
 
 def _pdf_page(archive: Any, path: str, raw: bytes, most: Optional[int]) -> str:
     """A PDF, with a heading for each page that has text."""
-    about: Record = {}
-    try:
-        for row in _documents(archive, dirname(dirname(path))):
-            if basename(path) in row["fp"]:
-                about = row
-    except Exception as e:
-        logger.warning("could not read the list of documents: %s", e)
-    title = _str(about, "ti") or str(archive.get_entry_by_path(path).title)
+    title, about = _pdf_record(archive, path)
     try:
         found = read_pdf(raw, most)
         body = "".join(
@@ -556,12 +579,25 @@ def _pdf_page(archive: Any, path: str, raw: bytes, most: Optional[int]) -> str:
         logger.warning("could not read %s: %s", path, e)
         body, state = "", "This PDF could not be read."
     return _document(
-        basename(path) if title == path else title,
+        title,
         _facts(_str(about, "aut")),
         _text(_str(about, "dsc")),
         f"<p>{state}</p>",
         body,
     )
+
+
+def _pdf_record(archive: Any, path: str) -> Tuple[str, Record]:
+    """The title of a PDF, and what a library says about it."""
+    about: Record = {}
+    try:
+        for row in _documents(archive, dirname(dirname(path))):
+            if basename(path) in row["fp"]:
+                about = row
+    except Exception as e:
+        logger.warning("could not read the list of documents: %s", e)
+    title = _str(about, "ti") or str(archive.get_entry_by_path(path).title)
+    return basename(path) if title == path else title, about
 
 
 def _pdf_state(found: PdfText, most: Optional[int]) -> str:

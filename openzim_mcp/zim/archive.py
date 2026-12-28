@@ -58,6 +58,7 @@ from openzim_mcp.exceptions import (
 )
 from openzim_mcp.meta import attach_meta
 from openzim_mcp.onboarding import acquisition_hint_markdown
+from openzim_mcp.passages import PassageIndexes
 from openzim_mcp.preset_data import ArchivePreset, resolve_preset_from_entries
 from openzim_mcp.recovery_advice import locate_entry
 from openzim_mcp.security import PathValidator
@@ -719,6 +720,7 @@ class ZimOperations(
         self.path_validator = path_validator
         self.cache = cache
         self.content_processor = content_processor
+        self._passage_indexes = PassageIndexes()
         # A persisted snapshot was rendered under SOME content settings; the
         # cache only sees its own config, so it learns these from here and
         # drops a snapshot rendered under others before anything reads it.
