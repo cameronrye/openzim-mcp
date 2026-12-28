@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -21,7 +22,12 @@ from openzim_mcp.library import (
     subject_words,
     term_asked,
 )
-from openzim_mcp.library_routing import Choice, ask_for_the_term, ask_instead
+from openzim_mcp.library_routing import (
+    Choice,
+    _within,
+    ask_for_the_term,
+    ask_instead,
+)
 from openzim_mcp.map_questions import NamedPlace
 from openzim_mcp.passages import Passage
 from openzim_mcp.simple_tools import SimpleToolsHandler, _server_advice
@@ -281,6 +287,24 @@ class TestTheMap:
         if ready or "near" in query:
             assert "maps_en_town" in names
 
+    def test_who_has_the_place_the_map_only_has_a_shop_for(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _town(tmp_path)
+        many = {f"Page_{n}": "Filler." for n in range(30)}
+        _write(tmp_path, "encyclopedia", {"London": "A city.", **many})
+        _write(tmp_path, "wikivoyage_en_europe", {"London": "Take the train."})
+        ops = make_zim_ops(str(tmp_path))
+        monkeypatch.setattr(ops, "map_knows", lambda *_, **__: ["London"])
+        first, second, last = ops.fitting_archives("cafes near London")
+        assert Path(first.archive).stem == "wikivoyage_en_europe"
+        assert Path(second.archive).stem == "encyclopedia"
+        assert Path(last.archive).stem == "maps_en_town" and not last.whole
+        # Its own page of that name is no reason to look elsewhere.
+        monkeypatch.setattr(ops, "map_knows", lambda *_, **__: ["West"])
+        (found,) = ops.fitting_archives("cafes near West")
+        assert Path(found.archive).stem == "maps_en_town" and found.whole
+
     def test_a_map_across_the_date_line(self) -> None:
         fiji = _Bounds(175.0, -21.0, 184.0, -12.0)
         assert fiji.cover(-17.0, 178.0) and fiji.cover(-17.0, -179.0)
@@ -349,6 +373,20 @@ class TestTheSearch:
             assert [f.archive for f in ops.archives_with(name)] == [pages, words]
         assert [f.archive for f in ops.archives_with("word_3")] == [words]
 
+    def test_a_path_leads_to_where_it_is_from(self, tmp_path: Path) -> None:
+        """Even when another archive has a page with that title."""
+        pages = {"Berlin_Wall": "A wall.", **{f"p{n}": "Filler." for n in range(9)}}
+        words = _write(tmp_path, "dictionary", {"Berlin_Wall": "Noun."})
+        source = tmp_path / "titled"
+        source.mkdir()
+        wall = [("x/1", "Berlin Wall", HTML, "<p>It fell.</p>")]
+        filler = [(path, path, HTML, "<p>Filler.</p>") for path in list(pages)[1:]]
+        titled = str(write_zim(source / "b.zim", wall + filler, indexed=True))
+        ops = make_zim_ops(str(tmp_path))
+        by_path = [found.archive for found in ops.archives_with("Berlin_Wall")]
+        assert by_path == [words, titled]
+        assert [f.archive for f in ops.archives_with("Berlin Wall")] == [titled, words]
+
     def test_a_name_without_letters(self, tmp_path: Path) -> None:
         _write(tmp_path, "a", {"!!!": "A band."})
         assert make_zim_ops(str(tmp_path)).archives_with("!!!") == []
@@ -375,7 +413,37 @@ class TestTheSearch:
         assert "2 pages" in ops.describe_library()
 
 
+class TestTheListOfArchives:
+    LINES = "\n".join(f"- `archive_{n}.zim`: Talks on many things" for n in range(12))
+
+    @pytest.mark.parametrize("room", range(40, 400, 7))
+    def test_it_keeps_to_its_room(self, room: int) -> None:
+        shown = _within(self.LINES, room)
+        assert len(shown) <= room
+        left = re.search(r"- and (\d+) more$", shown)
+        assert shown.count(".zim`") + (int(left[1]) if left else 0) == 12
+
+    def test_all_of_it_when_there_is_room(self) -> None:
+        assert _within(self.LINES, len(self.LINES)) == self.LINES
+
+
 class TestTheHandler:
+    def test_underscores_in_a_search_are_spaces(self, tmp_path: Path) -> None:
+        _write(tmp_path, "a", {"Berlin_Wall": "The wall fell in November 1989."})
+        _write(tmp_path, "b", {"Other": "Nothing."})
+        handler = SimpleToolsHandler(make_zim_ops(str(tmp_path)))
+        query = "search for Berlin_Wall November"
+        answer = str(handler.handle_zim_query(query, None, {"compact": True}))
+        assert "From `a.zim`" in answer and 'for "Berlin Wall November"' in answer
+
+    def test_a_long_name_is_not_repeated_in_full(self, tmp_path: Path) -> None:
+        _write(tmp_path, "a", {"One": "Nothing."})
+        _write(tmp_path, "b", {"Other": "Nothing."})
+        handler = SimpleToolsHandler(make_zim_ops(str(tmp_path)))
+        query = f"get article {'zorbo ' * 60}"
+        answer = str(handler.handle_zim_query(query, None, {"compact": True}))
+        assert "has a page called" in answer and answer.count("zorbo") < 40
+
     @staticmethod
     def _handler(folder: Path) -> Tuple[SimpleToolsHandler, ZimOperations]:
         ops = make_zim_ops(str(folder))

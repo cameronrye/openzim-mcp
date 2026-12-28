@@ -171,7 +171,7 @@ class _LibraryRoutingMixin:
             fits = self.zim_operations.archives_with(words)
             if fits:
                 return _first(fits, archives)
-        fits = self.zim_operations.fitting_archives(spaced, query.replace("_", " "))
+        fits = self.zim_operations.fitting_archives(spaced, query)
         if not fits:
             return Choice(
                 answer=(
@@ -213,7 +213,8 @@ def _within(lines: str, room: int) -> str:
     kept: List[str] = []
     for name in names:
         room -= len(name) + 1
-        if room < _MORE_ROOM and len(kept) + 1 < len(names):
+        # No line follows the last one.
+        if room < (_MORE_ROOM if len(kept) + 1 < len(names) else -1):
             kept.append(f"- and {len(names) - len(kept)} more")
             break
         kept.append(name)
