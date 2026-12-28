@@ -2899,7 +2899,7 @@ class TestZimOperationsUtilityFunctions:
 
 
 class TestGetBinaryEntry:
-    """Test get_binary_entry functionality for binary content retrieval."""
+    """Test get_binary_entry_data functionality for binary content retrieval."""
 
     @pytest.fixture
     def zim_operations(
@@ -2915,11 +2915,11 @@ class TestGetBinaryEntry:
         )
 
     def test_get_binary_entry_invalid_path(self, zim_operations: ZimOperations):
-        """Test get_binary_entry with invalid file path."""
+        """Test get_binary_entry_data with invalid file path."""
         with pytest.raises(
             (OpenZimMcpValidationError, OpenZimMcpArchiveError, OpenZimMcpSecurityError)
         ):
-            zim_operations.get_binary_entry("/invalid/path.zim", "I/test.png")
+            zim_operations.get_binary_entry_data("/invalid/path.zim", "I/test.png")
 
     @patch("openzim_mcp.zim_operations.zim_archive")
     def test_get_binary_entry_success(
@@ -2927,7 +2927,6 @@ class TestGetBinaryEntry:
     ):
         """Test successful binary entry retrieval."""
         import base64
-        import json
 
         # Create a test ZIM file
         zim_file = temp_dir / "test.zim"
@@ -2948,10 +2947,8 @@ class TestGetBinaryEntry:
         mock_archive_instance.get_entry_by_path.return_value = mock_entry
         mock_archive.return_value.__enter__.return_value = mock_archive_instance
 
-        result = zim_operations.get_binary_entry(str(zim_file), "I/test.png")
+        result_data = zim_operations.get_binary_entry_data(str(zim_file), "I/test.png")
 
-        # Parse result as JSON
-        result_data = json.loads(result)
         assert result_data["path"] == "I/test.png"
         assert result_data["title"] == "Test Image"
         assert result_data["mime_type"] == "image/png"
@@ -2967,8 +2964,6 @@ class TestGetBinaryEntry:
         self, mock_archive, zim_operations: ZimOperations, temp_dir: Path
     ):
         """Test binary entry retrieval with metadata only."""
-        import json
-
         zim_file = temp_dir / "test.zim"
         zim_file.touch()
 
@@ -2984,11 +2979,10 @@ class TestGetBinaryEntry:
         mock_archive_instance.get_entry_by_path.return_value = mock_entry
         mock_archive.return_value.__enter__.return_value = mock_archive_instance
 
-        result = zim_operations.get_binary_entry(
+        result_data = zim_operations.get_binary_entry_data(
             str(zim_file), "I/doc.pdf", include_data=False
         )
 
-        result_data = json.loads(result)
         assert result_data["path"] == "I/doc.pdf"
         assert result_data["mime_type"] == "application/pdf"
         assert result_data["data"] is None
@@ -3000,8 +2994,6 @@ class TestGetBinaryEntry:
         self, mock_archive, zim_operations: ZimOperations, temp_dir: Path
     ):
         """Test binary entry retrieval with content exceeding size limit."""
-        import json
-
         zim_file = temp_dir / "test.zim"
         zim_file.touch()
 
@@ -3019,11 +3011,10 @@ class TestGetBinaryEntry:
         mock_archive.return_value.__enter__.return_value = mock_archive_instance
 
         # Set a small size limit
-        result = zim_operations.get_binary_entry(
+        result_data = zim_operations.get_binary_entry_data(
             str(zim_file), "I/video.mp4", max_size_bytes=100
         )
 
-        result_data = json.loads(result)
         assert result_data["path"] == "I/video.mp4"
         assert result_data["size"] == 1000
         assert result_data["truncated"] is True
@@ -3045,7 +3036,7 @@ class TestGetBinaryEntry:
         mock_archive.return_value.__enter__.return_value = mock_archive_instance
 
         with pytest.raises(OpenZimMcpArchiveError, match="Entry not found"):
-            zim_operations.get_binary_entry(str(zim_file), "I/nonexistent.png")
+            zim_operations.get_binary_entry_data(str(zim_file), "I/nonexistent.png")
 
     def test_format_size_bytes(self, zim_operations: ZimOperations):
         """Test _format_size helper with bytes."""

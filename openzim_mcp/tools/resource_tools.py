@@ -260,7 +260,7 @@ class ZimEntryResource(Resource):
         # Binary — the SDK base64-wraps when content is bytes. Truncating a
         # binary body silently corrupts it (a clipped PDF / PNG won't open),
         # so refuse oversize binaries with an actionable error pointing at
-        # ``get_binary_entry``, which exposes ``max_size_bytes`` so callers
+        # ``get_binary_entry_data``, which exposes ``max_size_bytes`` so callers
         # can opt in to large fetches and get a ``truncated`` flag back.
         # Raised as ``MCPError`` — the one type the SDK forwards verbatim —
         # so the guidance actually reaches the client.

@@ -1694,7 +1694,8 @@ _PHRASEBOOK_LABEL_TO_INTENT = {
     "Browse a namespace": "browse",
     "Walk a namespace": "walk_namespace",
     "Batch fetch": "get_zim_entries",
-    "Binary content": "binary",
+    "Images": "binary",
+    "Other files": "binary",
 }
 
 

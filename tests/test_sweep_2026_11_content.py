@@ -183,10 +183,10 @@ class TestPercentEncodedPathsResolveOnEverySurface:
         raw = await zim_get(**base, entry_path=self._IMAGE_RAW, binary=True)
 
         assert "binary=True" in advice["content"], advice
-        assert not binary.get("error"), binary
-        assert binary["path"] == self._IMAGE_RAW
-        assert binary["mime_type"] == "image/webp"
-        assert binary["data"] and binary["data"] == raw["data"]
+        described, image = binary
+        assert described["path"] == self._IMAGE_RAW
+        assert described["mime_type"] == "image/webp"
+        assert image.data and image.data == raw[1].data
 
 
 def _build_zim(

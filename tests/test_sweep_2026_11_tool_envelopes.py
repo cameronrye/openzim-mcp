@@ -553,7 +553,7 @@ class TestBinaryTipNamesARouteToMediaPaths:
         assert "`browse namespace I`" in tip, tip
         assert media_path.startswith("I/"), media_path
         assert fetch_error is not True, fetched[:300]
-        assert '"encoding": "base64"' in fetched, fetched[:300]
+        assert "The image is attached" in fetched, fetched[:300]
 
     @pytest.mark.asyncio
     async def test_advanced_mode_tip_names_the_media_bucket(self, withns: Path) -> None:

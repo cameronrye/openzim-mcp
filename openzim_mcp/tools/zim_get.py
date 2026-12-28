@@ -51,6 +51,7 @@ from typing import TYPE_CHECKING, Any, List, Literal, Optional, Union
 
 from ..constants import MAX_BATCH_SIZE
 from ..defaults import CONTENT, RATE_LIMIT_COSTS
+from ..image_content import as_picture
 from ..responses import tool_error
 from ._common import (
     READ_ONLY_ANNOTATIONS,
@@ -269,9 +270,13 @@ def register(server: "OpenZimMcpServer") -> None:
                 # None); oversize entries come back metadata-only with
                 # ``truncated: true``, the recovery the resource layer's
                 # oversize-binary error directs callers to.
-                return await ops.get_binary_entry_data(
+                entry = await ops.get_binary_entry_data(
                     zim_file_path, entry_path, max_size_bytes=max_content_length
                 )
+                picture = as_picture(entry)
+                if picture is None:
+                    return entry
+                return [picture.described, picture.image]
             if entry_paths:
                 # Legacy get_entries_data expects a list of dicts so it can
                 # honor cross-archive batches; rc1 keeps batch single-archive

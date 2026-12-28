@@ -258,7 +258,7 @@ class AsyncZimOperations:
         max_size_bytes: Optional[int] = None,
         include_data: bool = True,
     ) -> "BinaryEntryResponse":
-        """Structured variant of ``get_binary_entry`` (async)."""
+        """Async variant of ``ZimOperations.get_binary_entry_data``."""
         return await asyncio.to_thread(
             self._ops.get_binary_entry_data,
             zim_file_path,

@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union, cast
 
+from mcp_types import ImageContent
+
 import openzim_mcp.zim_operations as _zim_ops_mod
 
 from . import compact_renderers, recovery_advice
@@ -36,6 +38,7 @@ from .exceptions import (
     OpenZimMcpValidationError,
     RegexTimeoutError,
 )
+from .image_content import as_picture
 from .intent_parser import IntentParser, _strip_quote_pair, safe_regex_sub
 from .linkgraph.reader import LinkGraphUnavailable
 from .meta import build_meta, format_footer, remeasure
@@ -59,6 +62,7 @@ from .tool_schemas import (
     SearchResponse,
     SynthesizeResponse,
 )
+from .zim._ops_base import _json
 from .zim.search import demote_crawl_artefacts
 from .zim_operations import ZimOperations
 
@@ -113,6 +117,9 @@ class _HandlerResult:
     # recovery advice. Anything carrying archive text keeps the default.
     server_authored: bool = False
     refit: Optional[Callable[[int], Optional[str]]] = None
+    # An image ``body`` describes. It travels beside the text, so neither the
+    # size cap nor the fence, which are for text, touches it.
+    image: Optional[ImageContent] = None
 
 
 def _server_advice(body: str) -> _HandlerResult:
@@ -634,7 +641,9 @@ class SimpleToolsHandler(
         query: str,
         zim_file_path: Optional[str] = None,
         options: Optional[Dict[str, Any]] = None,
-    ) -> Union[str, SynthesizeResponse, ToolErrorPayload]:
+    ) -> Union[
+        str, SynthesizeResponse, ToolErrorPayload, List[Union[str, ImageContent]]
+    ]:
         """Handle a natural language query about ZIM file content.
 
         This is the main intelligent tool that routes queries to appropriate
@@ -970,8 +979,10 @@ class SimpleToolsHandler(
             # Unpack structured handler results; plain string handlers are
             # unaffected — they return a ``str`` as before.
             refit: Optional[Callable[[int], Optional[str]]] = None
+            image: Optional[ImageContent] = None
             if isinstance(raw, _HandlerResult):
                 result = raw.body
+                image = raw.image
                 handler_reason: Optional[str] = raw.reason
                 handler_suggestions: Optional[List[Dict[str, str]]] = raw.suggestions
                 server_authored = raw.server_authored
@@ -992,7 +1003,7 @@ class SimpleToolsHandler(
                 server_authored=server_authored,
                 refit=refit,
             )
-            return result
+            return result if image is None else [result, image]
 
         except Exception as e:
             # Single-line message: a ``zim_file_path`` with an embedded LF is
@@ -2964,6 +2975,9 @@ class SimpleToolsHandler(
                 "- 'retrieve image I/logo.png'\n\n"
                 f"**Tip**: {tip}"
             )
+        # The parser works on a lower-cased query, and entry paths are
+        # case-sensitive: ``I/Logo.png`` was never found as ``i/logo.png``.
+        entry_path = self._recase_from_original(entry_path, query)
         # D52: the sibling entry-taking handlers (structure / summary /
         # links / get article) route a backend miss through
         # ``_render_not_found_recovery``; this one let the exception
@@ -2971,7 +2985,7 @@ class SimpleToolsHandler(
         # ``Try using search_zim_file()`` hint — function names that are
         # not tools in simple mode — and pointed at server logs.
         try:
-            return self.zim_operations.get_binary_entry(
+            entry = self.zim_operations.get_binary_entry_data(
                 zim_file_path,
                 entry_path,
                 options.get("max_size_bytes"),
@@ -2985,6 +2999,10 @@ class SimpleToolsHandler(
             return self._render_invalid_request(entry_path, e, "get binary content")
         except Exception as e:
             return self._render_not_found_recovery(entry_path, e, "get binary content")
+        picture = as_picture(entry)
+        if picture is None:
+            return _json(entry)
+        return _HandlerResult(body=_json(picture.described), image=picture.image)
 
     def _handle_suggestions(
         self,
@@ -4842,7 +4860,6 @@ class SimpleToolsHandler(
         # rendering the raw lookup skipped its promotion and crawl-artefact
         # demote, so the two surfaces disagreed on the order.
         from .tools.zim_search import resolve_title_page
-        from .zim._ops_base import _json
 
         data = resolve_title_page(
             self.zim_operations, zim_file_path, title, limit=limit, raw=typed_page
