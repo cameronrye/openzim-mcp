@@ -374,6 +374,10 @@ zim_search(
 | `limit` | 1–1000 for plain single-archive `fulltext`; 1–100 when `namespace`/`content_type` filters are set; 1–50 for `cross_file=True` and for `title`/`suggest` |
 | `cursor` | Accepted for surface uniformity but **rejected** when non-empty (`invalid_combination` envelope) — paginate single-archive fulltext with `offset` instead |
 
+**What is said in a video, and older PDFs.** An archive's search index leaves out subtitles, and archives built before August 2024 leave out the text of PDFs. When its own results do not fill the first page, a search of one archive adds the talks and documents that hold every word. Their snippet starts with the place, such as `At 1:08:` or `Page 2:`.
+
+The text is read into memory the first time such an archive is searched. That took 2 to 3 seconds for the libraries we tried, and 17 seconds for a made-up set of 7,400 talks. A search waits up to 10 seconds, then answers from what has been read so far and says so in `_meta.hint`. Reading stops after 10 minutes or 100 million characters, and the hint then says how far it got. Subtitles are searched in the archive's main language, or in English. A search with a filter or `cross_file=True` does not start this, though a search across files uses what is already there.
+
 **Returns:** mode-shaped response — `SearchResponse` / `SearchAllResponse` / `SearchWithFiltersResponse` / `FindEntryResponse` / `SearchSuggestionsResponse` — or `ToolErrorPayload` on validation failure. Every `next_cursor` in these responses is nulled; page with `offset`.
 
 `mode="title"` (pinned or `cross_file=True`) and `mode="suggest"` sink scraper output the archive files as its own entry — per-language translation hubs (`/languages/…`), image-caption stubs (`/ency/imagepages/…`) and subtitle sidecars (`.srt`) — below real articles, even when the archive ranks it higher. The demote reorders the page it is handed: nothing is dropped, so `total` and the paging arithmetic are unaffected, and a small `limit` whose page holds no real article still leads with scraper output. Title rows therefore come back in **presentation order, not score order**. Read `results` order as authoritative and treat `score` as a match-quality signal rather than a rank; re-sorting rows by `score` undoes the demote and puts the scraper output back on top.
@@ -464,7 +468,7 @@ zim_get_section(
 | Any page with a video that has subtitles | The page as it is, with the transcript added |
 | A PDF | Its text, with a `Page N` heading for each page. Ask for one page with `zim_get_section` |
 
-The transcript is in the archive's main language, or English when that is missing. The page names the other languages and gives the path of one, such as `videos/2157/subs/subs_ar.vtt`, which reads as plain text. The front pages of the first three, and of document libraries made with nautilus, list what they hold, up to 100. What was said in a video is not part of the archive's search index, so search for a talk by its title or description.
+The transcript is in the archive's main language, or English when that is missing. The page names the other languages and gives the path of one, such as `videos/2157/subs/subs_ar.vtt`, which reads as plain text. The front pages of the first three, and of document libraries made with nautilus, list what they hold, up to 100.
 
 A scanned PDF is only pictures of its pages, so there is no text to read, and the answer says so. The file itself is still served with `binary=True`.
 
