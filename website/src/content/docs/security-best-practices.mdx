@@ -173,7 +173,7 @@ Instruction-shaped text inside an article is delivered verbatim, and the only th
 between it and the model is the disclaimer sentence asking the model not to obey it. Treat the
 fence as provenance labelling, not as a filter.
 
-**Where it applies.** Only on `zim_query`, only when `compact` is on (its default), and only for
+**Where it applies.** On every answer of `zim_map` that shows places. Otherwise only on `zim_query`, only when `compact` is on (its default), and only for
 these ten intents: `main_page`, `get_article`, `get_zim_entries`, `tell_me_about`, `summary`,
 `get_section`, `search`, `filtered_search`, `search_all`, `suggestions`.
 
@@ -188,10 +188,10 @@ Consequently it is **absent** in three places worth knowing about before you rel
 |------|---------|
 | `zim_query` with `compact=False` | No — and delimiter neutralisation is skipped too, so raw fence tokens from the archive reach the caller verbatim |
 | `zim_query(synthesize=True)` | No — `answer_markdown` carries archive prose unwrapped |
-| Advanced mode `zim_get` / `zim_search` and the other dict-returning tools | No — `zim_query` is the only tool that fences |
+| Advanced mode `zim_get` / `zim_search` and the other dict-returning tools | No — only `zim_query` and `zim_map` fence |
 
 The fence is not configurable; the markers and the intent list are constants. The only caller-side
-control is `compact`, and turning it off removes the protection. Error envelopes are never fenced
+control is `compact` on `zim_query`, and turning it off removes the protection. Error envelopes are never fenced
 (they are dicts, and the wrap applies to strings), and the trailing `> ~N tokens` accounting line
 sits *outside* the closing tag while the intent-telemetry comment sits inside it — so a parser
 keying on the close tag should not expect it to be the last thing in the response.

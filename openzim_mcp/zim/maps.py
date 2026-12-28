@@ -62,7 +62,7 @@ from openzim_mcp.map_questions import (
     render_nearby,
 )
 from openzim_mcp.map_routes import FoundRoutes, render_route
-from openzim_mcp.map_view import Drawing
+from openzim_mcp.map_view import Drawing, place_in, without_the_map
 from openzim_mcp.mapindex.reader import IndexedFeature, MapIndex
 from openzim_mcp.mapindex.registry import IndexState, MapIndexes
 
@@ -89,6 +89,7 @@ _MAX_PLACE_WORDS = 8
 _DEFAULT_ROWS = {"in": 20, "near": 20, "route": 50}
 _MAX_ROWS = 100
 _MOST_DRAWN = 10
+_MOST_DRAWN_BYTES = 4_000_000
 
 
 class _Bounds(NamedTuple):
@@ -527,7 +528,8 @@ class _MapMixin:
         map with no text to search, that is asked as "where is <topic>".
 
         ``max_chars`` makes a list shorter so that it fits. A ``drawing`` takes
-        down the places the answer names, and the way.
+        down the places the answer names, and the way. With one, the map has to
+        answer: there is no article to fall back on.
 
         ``None`` means this is not a map or not a question it can answer, and
         the caller should treat the query as it would for any other archive.
@@ -541,7 +543,7 @@ class _MapMixin:
             if bounds is None:
                 return None
             if question is None:
-                if archive.has_fulltext_index:
+                if archive.has_fulltext_index and drawing is None:
                     return None
                 question = MapQuestion("where", "", topic)
             if question.ask == "route" and not question.what:
@@ -557,10 +559,10 @@ class _MapMixin:
             if not (places and starts):
                 # An article may still answer it, when there are any to search.
                 # None gives directions.
-                asks_map = question.ask in ("near", "far")
-                if question.ask != "route" and (
-                    not asks_map or archive.has_fulltext_index
-                ):
+                may_be_told = question.ask == "where" or (
+                    question.ask != "route" and archive.has_fulltext_index
+                )
+                if may_be_told and drawing is None:
                     return None
                 missing = question.what if places else question.place
                 return (
@@ -569,12 +571,7 @@ class _MapMixin:
                     f"`{_example_question(question, bounds)}`.{lookup.note}"
                 )
             if drawing is not None:
-                if question.ask in ("far", "route"):
-                    drawing.mark(starts[0].label, starts[0].kind, starts[0].point)
-                of_these = places if question.ask == "where" else places[:1]
-                for place in of_these:
-                    main = place is places[0]
-                    drawing.mark(place.label, place.kind, place.point, main=main)
+                _mark_asked(drawing, question, starts, places)
             if question.ask == "far":
                 return render_far(question, starts[0], places[0])
             if question.ask == "where":
@@ -628,34 +625,39 @@ class _MapMixin:
         without a map: the furthest one decides how much of it is seen.
         """
         path = self._validate_zim_path(zim_file_path)
-        if str(path) not in self.map_archives([str(path)]):
+        drawing = Drawing()
+        query = without_the_map(query)
+        question = parse_map_question(query)
+        if question and question.ask in ("near", "in"):
+            limit = limit or _MOST_DRAWN
+        text = self.answer_map_question(
+            str(path),
+            query,
+            topic=place_in(query),
+            limit=limit,
+            offset=offset,
+            drawing=drawing,
+        )
+        if text is None:
             raise OpenZimMcpValidationError(
                 f"{path.name} is not a map. This works on OpenStreetMap archives, "
                 "such as those Kiwix publishes."
             )
-        drawing = Drawing()
-        question = parse_map_question(query)
-        if question is None:
-            query = f"where is {query}"
-            question = parse_map_question(query)
-        if question and question.ask in ("near", "in"):
-            limit = limit or _MOST_DRAWN
-        text = self.answer_map_question(
-            str(path), query, limit=limit, offset=offset, drawing=drawing
-        )
-        if text is None:
-            name = question.place if question else query
-            text = f'No place called "{name}" on this map.'
         return text, drawing.data(str(path)) if drawing.places else None
 
     def map_tile(self, zim_file_path: str, z: int, x: int, y: int) -> bytes:
-        """One tile of a map, unpacked. Empty when the map does not have it."""
+        """One tile of a map, unpacked.
+
+        Empty when the map does not have it, or it is larger than any real one:
+        the page would take up all the memory of the chat to draw it.
+        """
         if not 0 <= z <= _MAX_ZOOM or not (0 <= x < 2**z and 0 <= y < 2**z):
             raise OpenZimMcpValidationError(f"There is no such tile: {z}/{x}/{y}.")
         path = self._validate_zim_path(zim_file_path)
         with _zim_ops_mod.zim_archive(path) as archive:
             content = _reader(archive)(_Tile(z, x, y).path)
-        return unpacked(content) if content else b""
+        tile = unpacked(content) if content else b""
+        return tile if len(tile) <= _MOST_DRAWN_BYTES else b""
 
     def map_archives(self, among: Optional[List[str]] = None) -> List[str]:
         """The archives that are maps, of all there are or ``among`` some."""
@@ -776,6 +778,19 @@ def _namesakes(places: List[NamedPlace]) -> str:
         f"\n\nOther places with that name: {listed}. "
         "Ask again with the coordinates of the one you meant."
     )
+
+
+def _mark_asked(
+    drawing: Drawing,
+    question: MapQuestion,
+    starts: List[NamedPlace],
+    places: List[NamedPlace],
+) -> None:
+    """Draw the places a question names, all that share a name for a "where"."""
+    if question.ask in ("far", "route"):
+        drawing.mark(starts[0].label, starts[0].kind, starts[0].point)
+    for place in places if question.ask == "where" else places[:1]:
+        drawing.mark(place.label, place.kind, place.point, main=place is places[0])
 
 
 def _render_near(

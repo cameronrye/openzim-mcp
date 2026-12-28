@@ -969,14 +969,7 @@ def _render_page(
         f"{kind} ({count:,})" for kind, count in found.kinds.most_common(12) if kind
     )
     if not page:
-        if features:
-            none = f"No more {what}"
-        elif question.what and not is_kind(question.what):
-            # OpenStreetMap may have them without saying so: a restaurant is
-            # not marked Italian on a tile.
-            none = f'Nothing on the map is named or marked "{what}"'
-        else:
-            none = f"No {what} on this map"
+        none = _none_found(question, bool(features))
         lines = [f"{none}."]
         if found.radius_m is not None:
             lines = [f"{none} {within} of {near}."]
@@ -994,10 +987,9 @@ def _render_page(
         f"Nearest first, in a straight line. {shown}.",
         "",
     ]
+    if drawing is not None:
+        drawing.mark_listed(page)
     for item in page:
-        if drawing is not None:
-            name = "" if item.label == "Unnamed" else item.label
-            drawing.mark(name, item.kind, (item.lat, item.lon))
         kind = f" ({item.kind})" if item.kind else ""
         lines.append(
             f"- {item.label}{kind}, {_distance(item.metres)} "
@@ -1009,6 +1001,17 @@ def _render_page(
     if not question.what and kinds:
         lines += ["", f"Kinds of place to ask for: {kinds}."]
     return "\n".join(lines)
+
+
+def _none_found(question: MapQuestion, on_earlier_pages: bool) -> str:
+    what = question.what or "Named places"
+    if on_earlier_pages:
+        return f"No more {what}"
+    if question.what and not is_kind(question.what):
+        # OpenStreetMap may have them without saying so: a restaurant is not
+        # marked Italian on a tile.
+        return f'Nothing on the map is named or marked "{what}"'
+    return f"No {what} on this map"
 
 
 def render_far(question: MapQuestion, start: NamedPlace, end: NamedPlace) -> str:

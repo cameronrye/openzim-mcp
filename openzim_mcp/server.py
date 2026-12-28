@@ -123,11 +123,12 @@ def _cache_hints(config: OpenZimMcpConfig) -> dict:
     discover's ``instructions``, from the operator's instructions setting) and
     never change while the process runs — nothing short of a restart can
     invalidate them, so they get a long TTL. The one exception is ``zim_map``,
-    listed from the moment there is a map among the archives: a client that keeps
-    its list sees it when the TTL runs out. The TTL is also what makes them worth
-    caching: a stable tool block is what earns a client's prompt-cache hits. A
-    2026-07-28 HTTP client has no session, so it sees no restart and may keep a
-    result for the full TTL afterwards (see ``_STATIC_LIST_TTL_MS``).
+    listed from the moment there is a map among the archives, so a client that
+    can show one gets its list with a short TTL of its own. The TTL is also what
+    makes them worth caching: a stable tool block is what earns a client's
+    prompt-cache hits. A 2026-07-28 HTTP client has no session, so it sees no
+    restart and may keep a result for the full TTL afterwards (see
+    ``_STATIC_LIST_TTL_MS``).
 
     ``resources/read`` is capped at the watcher's polling interval instead,
     because this hint is per *method* and that one method serves both a sealed

@@ -6,9 +6,51 @@ down the places and the way it names, so that the map shows what the text says.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Sequence, Tuple
+import re
+from typing import Any, Dict, Iterable, List, Protocol, Sequence, Tuple
 
 Point = Tuple[float, float]
+
+# What people say around a question when they want to see the answer.
+_ON_A_MAP = re.compile(r" on (?:a|the) map$", re.IGNORECASE)
+_MAP_OF = re.compile(r"^(?:show me )?(?:(?:a|the) )?map of |^show me ", re.IGNORECASE)
+_SHOW = re.compile(r"^show (?:me )?", re.IGNORECASE)
+_ABOUT = re.compile(r"^(?:tell me about|what is|what['’]s) ", re.IGNORECASE)
+
+
+def without_the_map(query: str) -> str:
+    """The question in "show me cafes near West on a map"."""
+    asked = " ".join(query.split()).rstrip("? ") or query
+    plain = _ON_A_MAP.sub("", asked)
+    if plain != asked:
+        # Without that ending it may begin a name: Show Low is a town.
+        plain = _SHOW.sub("", plain)
+    return _MAP_OF.sub("", plain)
+
+
+def place_in(query: str) -> str:
+    """The place in a query that asks nothing a map answers: "what is West"."""
+    return _ABOUT.sub("", query)
+
+
+class Listed(Protocol):
+    """A place in a list, as the answers write one."""
+
+    @property
+    def label(self) -> str:
+        """Its name."""
+
+    @property
+    def kind(self) -> str:
+        """What it is."""
+
+    @property
+    def lat(self) -> float:
+        """Its latitude."""
+
+    @property
+    def lon(self) -> float:
+        """Its longitude."""
 
 
 class Drawing:
@@ -30,6 +72,12 @@ class Drawing:
         if main:
             place["main"] = True
         self.places.append(place)
+
+    def mark_listed(self, items: Iterable[Listed]) -> None:
+        """Add the places of a list. One without a name says so in the text."""
+        for item in items:
+            name = "" if item.label == "Unnamed" else item.label
+            self.mark(name, item.kind, (item.lat, item.lon))
 
     def data(self, archive: str) -> Dict[str, Any]:
         """The drawing as the page takes it.

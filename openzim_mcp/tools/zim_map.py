@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from mcp.server.apps import Apps
 from mcp.types import CallToolResult, TextContent
 
+from ..compact_format import _CompactFormatMixin
 from ..constants import MAX_QUERY_LENGTH
 from ..responses import tool_error
 from ._common import (
@@ -68,15 +69,18 @@ def map_view(server: "OpenZimMcpServer") -> Apps:
                     ),
                 )
             operations = server.zim_operations
-            path: Optional[str] = zim_file_path
-            if path is None:
+            maps = [zim_file_path] if zim_file_path is not None else None
+            if maps is None:
                 maps = await asyncio.to_thread(operations.map_archives)
-                if len(maps) != 1:
-                    return _which_map(maps)
-                path = maps[0]
+            if len(maps) != 1:
+                return _which_map(maps)
             text, drawn = await asyncio.to_thread(
-                operations.show_on_map, path, query, limit=limit, offset=offset
+                operations.show_on_map, maps[0], query, limit=limit, offset=offset
             )
+            # The names in an answer come from the archive. Without anything to
+            # draw there are none, and the page shows the text to the user.
+            if drawn is not None:
+                text = _CompactFormatMixin._wrap_retrieved_content(text)
             return CallToolResult(
                 content=[TextContent(type="text", text=text)], structured_content=drawn
             )

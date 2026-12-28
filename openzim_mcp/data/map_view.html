@@ -21,23 +21,23 @@
   #credit { position: absolute; right: 8px; bottom: 6px; padding: 1px 5px; border-radius: 4px;
     font-size: 10px; background: #fffb; color: #333; }
   [hidden] { display: none !important; }
-  .full #frame { height: 100vh; border-radius: 0; }
+  .full #frame { height: 100vh !important; border-radius: 0; }
   .full #map { touch-action: none; }
-  .text #frame { height: auto; background: #f6f4ef; color: #333; }
-  .text #note { position: static; max-width: none; background: none; color: inherit; white-space: pre-line; }
+  .text #frame { height: auto !important; background: #f6f4ef; color: #333; }
+  .text #note { display: block; position: static; max-width: none; background: none; color: inherit; white-space: pre-line; }
   .text.dark #frame { background: #1f2226; color: #d8dade; }
 </style>
 </head>
 <body>
 <div id="frame">
-  <canvas id="map" tabindex="0" role="img" aria-label="Map"></canvas>
-  <div id="buttons">
+  <canvas id="map" tabindex="0" role="application" aria-label="Map" hidden></canvas>
+  <div id="buttons" hidden>
     <button id="in" aria-label="Zoom in">+</button>
     <button id="out" aria-label="Zoom out">−</button>
     <button id="full" hidden aria-label="Full screen">⤢</button>
   </div>
-  <p id="note" hidden role="status"></p>
-  <div id="credit">© OpenStreetMap contributors</div>
+  <output id="note">Looking at the map…</output>
+  <div id="credit" hidden>© OpenStreetMap contributors</div>
 </div>
 <script>
 "use strict";
@@ -70,6 +70,8 @@ addEventListener("message", (event) => {
     else asked?.resolve(result);
   } else if (method === "ui/notifications/tool-result") {
     show(params);
+  } else if (method === "ui/notifications/tool-cancelled") {
+    if (!shown) sayOnly("The map was cancelled.");
   } else if (method === "ui/notifications/host-context-changed") {
     adopt(params);
   } else if (id !== undefined) {
@@ -80,10 +82,27 @@ addEventListener("message", (event) => {
 
 function adopt(change) {
   chat = { ...chat, ...change };
+  if (change.containerDimensions && !isFull()) room = change.containerDimensions;
   root.className = [dark() && "dark", isFull() && "full", !shown && said && "text"].filter(Boolean).join(" ");
   $("full").hidden = !chat.availableDisplayModes?.includes("fullscreen");
   $("full").setAttribute("aria-label", isFull() ? "Leave full screen" : "Full screen");
+  takeRoom();
   redraw();
+}
+
+const TALL = 420;
+// What there is in the conversation. Full screen is as tall as it gets.
+let room = {};
+let told = 0;
+
+/** Be as tall as the text, or as the chat has room for, and tell it. */
+function takeRoom() {
+  const { height: fixed, maxHeight } = room;
+  const tall = fixed || Math.min(TALL, maxHeight || TALL);
+  $("frame").style.height = `${tall}px`;
+  const wanted = !shown && said ? Math.ceil($("note").offsetHeight) + 4 : tall;
+  if (wanted !== told) tell("ui/notifications/size-changed", { height: wanted });
+  told = wanted;
 }
 
 const isFull = () => chat.displayMode === "fullscreen";
@@ -104,7 +123,8 @@ let chosen = null;
 
 const worldX = (lon) => (lon + 180) / 360;
 function worldY(lat) {
-  const sine = Math.sin((lat * Math.PI) / 180);
+  // The square ends here. The poles are infinitely far away.
+  const sine = Math.sin((Math.max(-85.0511, Math.min(85.0511, lat)) * Math.PI) / 180);
   return 0.5 - Math.log((1 + sine) / (1 - sine)) / (4 * Math.PI);
 }
 const scale = () => TILE * 2 ** view.zoom;
@@ -114,23 +134,16 @@ const pageX = (x) => (x - view.x) * scale() + width() / 2;
 const pageY = (y) => (y - view.y) * scale() + height() / 2;
 
 // How close to look at one place alone, by its kind.
-const CLOSE = { country: 4, state: 6, province: 6, region: 7, island: 10, city: 11, town: 13, village: 14, suburb: 14 };
+const CLOSE = { __proto__: null, country: 4, state: 6, province: 6, region: 7, island: 10, city: 11, town: 13, village: 14, suburb: 14 };
 
 function show(result) {
   const text = result?.content?.find((block) => block.type === "text")?.text ?? "";
   const found = result?.structuredContent;
+  if (!found?.places?.length) return sayOnly(messageIn(text));
   moved = false;
   chosen = null;
   said = true;
-  if (!found?.places?.length) {
-    shown = null;
-    canvas.hidden = $("buttons").hidden = $("credit").hidden = true;
-    note(messageIn(text));
-    adopt({});
-    tell("ui/notifications/size-changed", { height: Math.ceil($("note").offsetHeight) + 4 });
-    return;
-  }
-  canvas.hidden = $("buttons").hidden = $("credit").hidden = false;
+  hideMap(false);
   note("");
   if (shown?.archive !== found.archive) tiles.clear();
   // Across the date line, every place goes on the same side as the first.
@@ -148,16 +161,32 @@ function show(result) {
   shown = { archive: found.archive, places, line };
   canvas.setAttribute("aria-label", `Map of ${places.map((place) => place.label).join(", ")}`.slice(0, 500));
   adopt({});
-  tell("ui/notifications/size-changed", { height: 420 });
   fit();
 }
 
+function hideMap(isHidden) {
+  for (const id of ["map", "buttons", "credit"]) $(id).hidden = isHidden;
+}
+
+/** Show a text in place of the map. */
+function sayOnly(text) {
+  shown = null;
+  said = true;
+  hideMap(true);
+  note(text);
+  adopt({});
+}
+
+/** What a text written for the model says to the user. */
 function messageIn(text) {
+  let message = text.replace(/^<retrieved_archive_content>\n.*\n\n|\n<\/retrieved_archive_content>$/g, "");
   try {
-    return JSON.parse(text).message ?? text;
+    message = JSON.parse(text).message ?? message;
   } catch {
-    return text.slice(0, 600);
+    // Not an error, which is the only thing sent as JSON.
   }
+  const reason = message.split("**Technical Details**: ").at(-1);
+  return reason.replace(/\*\*|`/g, "").slice(0, 600);
 }
 
 function note(text) {
@@ -184,8 +213,11 @@ function fit() {
 
 const AT_ONCE = 6;
 const MOST_KEPT = 200;
-const ASK_AGAIN = 5;
-// By "z/x/y": `state` is "wanted", "asked", "ready", "none" or "failed".
+const MOST_KEPT_BYTES = 8_000_000;
+const PATIENCE = 20_000;
+const FORGIVEN = 10_000;
+// By "z/x/y": `state` is "wanted", "asked", "again" when it is to be wanted once
+// more, and then "ready", "none", "failed", or "late" while it may still come.
 const tiles = new Map();
 let underway = 0;
 let paints = 0;
@@ -197,9 +229,12 @@ function tileOver(z, x, y) {
     const count = 2 ** z;
     const key = `${z}/${((x % count) + count) % count}/${y}`;
     let tile = tiles.get(key);
-    if (!tile && !asked) tiles.set(key, (tile = { key, state: "wanted", tries: 0 }));
+    if (!tile && !asked) tiles.set(key, (tile = { key, state: "wanted", tries: 0, bytes: 0 }));
     if (!tile) continue;
     tile.seen = paints;
+    if (tile.state === "failed" && performance.now() - tile.failed > FORGIVEN) {
+      Object.assign(tile, { state: "wanted", tries: 0 });
+    }
     if (tile.state === "ready") return { tile, z, x, y };
     // One that is not on the map leaves it to the one above.
     if (tile.state !== "none") asked = true;
@@ -218,38 +253,65 @@ async function fetchTile(tile) {
   const [z, x, y] = tile.key.split("/").map(Number);
   tile.state = "asked";
   underway++;
-  let again = false;
+  let waits = true;
+  const letGo = () => {
+    if (waits) underway--;
+    waits = false;
+  };
+  // A chat may be asking the user, or never answer. The others go on.
+  setTimeout(() => {
+    if (!waits) return;
+    letGo();
+    tile.state = "late";
+    sayWhatIsLost();
+    redraw();
+  }, PATIENCE);
   try {
     const result = await ask("tools/call", {
       name: "zim_map_tile",
       arguments: { zim_file_path: archive, z, x, y },
     });
     const text = result.content?.[0]?.text ?? "";
-    again = Boolean(result.isError) && text.includes("rate_limited") && ++tile.tries < ASK_AGAIN;
-    if (result.isError) tile.state = "failed";
-    else if (text) Object.assign(tile, { layers: readTile(fromBase64(text)), state: "ready" });
+    if (result.isError) failed(tile, text.includes("rate_limited") ? 5 : 3);
+    else if (text) {
+      const bytes = fromBase64(text);
+      Object.assign(tile, { layers: readTile(bytes), bytes: bytes.length, state: "ready" });
+    }
     else tile.state = "none";
   } catch {
-    tile.state = "failed";
+    failed(tile, 3);
   }
-  underway--;
-  if (again) {
-    tile.state = "asked";
-    setTimeout(() => {
-      tile.state = "wanted";
-      redraw();
-    }, 1_000);
-  }
-  const all = [...tiles.values()];
-  const lost = all.some((one) => one.state === "failed") && !all.some((one) => one.state === "ready");
-  if (shown) note(lost ? "The map could not be read, so only the places are shown." : "");
+  letGo();
+  sayWhatIsLost();
   redraw();
 }
 
+function failed(tile, mostTries) {
+  tile.tries++;
+  Object.assign(tile, { state: tile.tries < mostTries ? "again" : "failed", failed: performance.now() });
+  if (tile.state === "failed") return;
+  setTimeout(() => {
+    tile.state = "wanted";
+    redraw();
+  }, 1_000 * tile.tries);
+}
+
+function sayWhatIsLost() {
+  const states = new Set([...tiles.values()].map((tile) => tile.state));
+  const isLost = (states.has("failed") || states.has("late")) && !states.has("ready");
+  if (shown) note(isLost ? "The map could not be read, so only the places are shown." : "");
+}
+
+/** Keep to the limits. What is on the page now stays, however much that is. */
 function forgetOldTiles() {
-  if (tiles.size <= MOST_KEPT) return;
-  const oldest = [...tiles.values()].filter((tile) => tile.state !== "asked").sort((a, b) => a.seen - b.seen);
-  for (const tile of oldest.slice(0, tiles.size - MOST_KEPT)) if (tile.seen < paints) tiles.delete(tile.key);
+  const oldest = [...tiles.values()].sort((a, b) => a.seen - b.seen);
+  let bytes = oldest.reduce((sum, tile) => sum + tile.bytes, 0);
+  for (const tile of oldest) {
+    if (tile.seen === paints || (tiles.size <= MOST_KEPT && bytes <= MOST_KEPT_BYTES)) return;
+    if (tile.state === "asked") continue;
+    bytes -= tile.bytes;
+    tiles.delete(tile.key);
+  }
 }
 
 const fromBase64 = (text) => Uint8Array.from(atob(text), (letter) => letter.charCodeAt(0));
@@ -259,6 +321,7 @@ const fromBase64 = (text) => Uint8Array.from(atob(text), (letter) => letter.char
 
 const DRAWN = new Set(["landuse", "landcover", "park", "water", "waterway", "building", "transportation",
   "transportation_name", "boundary", "place"]);
+const WRITTEN = new Set(["transportation_name", "place"]);
 const letters = new TextDecoder();
 
 /** Call `take(field, value)` for each field: a number, or the bytes of it. */
@@ -282,7 +345,8 @@ function fields(bytes, take) {
       take(Math.floor(key / 8), number());
       continue;
     }
-    const size = type === 2 ? number() : type === 1 ? 8 : 4;
+    const fixed = type === 1 ? 8 : 4;
+    const size = type === 2 ? number() : fixed;
     take(Math.floor(key / 8), bytes.subarray(at, at + size));
     at += size;
   }
@@ -303,21 +367,28 @@ function numbers(bytes) {
   return found;
 }
 
+// Several times what the center of a large city takes.
+const MOST_SHAPES = 50_000;
+const MOST_NUMBERS = 1_000_000;
+const MOST_KINDS = 200;
+
 function readTile(bytes) {
   const layers = {};
+  const room = { shapes: MOST_SHAPES, numbers: MOST_NUMBERS };
   fields(bytes, (field, body) => {
     if (field !== 3) return;
-    const layer = readLayer(body);
+    const layer = readLayer(body, room);
     if (layer) layers[layer.name] = layer;
   });
   return layers;
 }
 
-function readLayer(bytes) {
+function readLayer(bytes, room) {
   const layer = { name: "", extent: 4096, features: [] };
   const keys = [];
   const values = [];
   const raw = [];
+  const kinds = new Map();
   fields(bytes, (field, body) => {
     if (field === 1) layer.name = letters.decode(body);
     else if (field === 2) raw.push(body);
@@ -327,17 +398,36 @@ function readLayer(bytes) {
   });
   if (!DRAWN.has(layer.name)) return null;
   for (const body of raw) {
-    const feature = { shape: 0, tags: Object.create(null), steps: [] };
+    // A number takes one byte or more.
+    room.numbers -= body.length;
+    if (room.shapes-- <= 0 || room.numbers < 0) break;
+    let shape = 0;
+    let steps = [];
+    const tags = Object.create(null);
     fields(body, (field, part) => {
-      if (field === 3) feature.shape = part;
-      else if (field === 4) feature.steps = numbers(part);
+      if (field === 3) shape = part;
+      else if (field === 4) steps = numbers(part);
       else if (field === 2) {
         const pairs = numbers(part);
-        for (let n = 0; n < pairs.length; n += 2) feature.tags[keys[pairs[n]]] = values[pairs[n + 1]];
+        for (let n = 0; n < pairs.length; n += 2) tags[keys[pairs[n]]] = values[pairs[n + 1]];
       }
     });
-    layer.features.push(feature);
+    if (WRITTEN.has(layer.name)) {
+      const points = [];
+      follow(steps, (x, y) => points.push([x, y]));
+      layer.features.push({ tags, points });
+      continue;
+    }
+    // All of a kind are one path. A path for each shape of a city takes gigabytes.
+    const kind = `${shape}/${tags.class}/${tags.admin_level}`;
+    if (!kinds.has(kind)) {
+      if (kinds.size === MOST_KINDS) continue;
+      kinds.set(kind, { shape, tags, path: new Path2D() });
+    }
+    const { path } = kinds.get(kind);
+    follow(steps, (x, y, isStart) => (isStart ? path.moveTo(x, y) : path.lineTo(x, y)));
   }
+  layer.features.push(...kinds.values());
   return layer;
 }
 
@@ -352,30 +442,22 @@ function readValue(bytes) {
 
 const unzigzag = (number) => (number % 2 ? -(number + 1) / 2 : number / 2);
 
-/** The points of a feature, and the path to draw it, made when first needed. */
-function drawable(feature) {
-  if (feature.path) return feature;
-  const { steps } = feature;
-  feature.path = new Path2D();
-  feature.points = [];
+/** Go along the steps of a feature: `take(x, y, isStart)` each point. */
+function follow(steps, take) {
   let x = 0;
   let y = 0;
   for (let at = 0; at < steps.length; ) {
     const command = steps[at] % 8;
     let times = Math.floor(steps[at++] / 8);
-    if (command === 7) {
-      feature.path.closePath();
-      continue;
-    }
+    // The end of a ring. Filling it closes it, and `closePath` takes longer the
+    // longer a path is: seconds for a large city.
+    if (command === 7) continue;
     for (; times > 0 && at + 1 < steps.length; times--) {
       x += unzigzag(steps[at++]);
       y += unzigzag(steps[at++]);
-      if (command === 1) feature.path.moveTo(x, y);
-      else feature.path.lineTo(x, y);
-      feature.points.push([x, y]);
+      take(x, y, command === 1);
     }
   }
-  return feature;
 }
 
 // --- Drawing ----------------------------------------------------------------
@@ -384,9 +466,9 @@ const LIGHT = { land: "#f6f4ef", wood: "#cfe3c4", grass: "#dfecd2", built: "#ebe
   building: "#dcd6cc", road: "#fff", edge: "#cfc9be", main: "#f7d488", border: "#a58fb5", text: "#333", halo: "#fffd" };
 const DARK = { land: "#1f2226", wood: "#24332a", grass: "#26302a", built: "#282b30", water: "#17344a",
   building: "#33373d", road: "#454a52", edge: "#1a1c1f", main: "#7d6a3c", border: "#8a7f95", text: "#d8dade", halo: "#1f2226" };
-const ROAD_WIDTH = { motorway: 4.5, trunk: 4, primary: 3.5, secondary: 2.8, tertiary: 2.3, minor: 1.6, service: 0.9,
+const ROAD_WIDTH = { __proto__: null, motorway: 4.5, trunk: 4, primary: 3.5, secondary: 2.8, tertiary: 2.3, minor: 1.6, service: 0.9,
   path: 0.6, track: 0.6, rail: 0.8 };
-const PLACE_ORDER = { country: 0, state: 1, city: 2, town: 3, village: 4, suburb: 5 };
+const PLACE_ORDER = { __proto__: null, country: 0, state: 1, city: 2, town: 3, village: 4, suburb: 5 };
 const FONT = "system-ui, sans-serif";
 let due = false;
 
@@ -445,7 +527,7 @@ function eachFeature(cells, name, draw) {
     pen.clip();
     pen.translate(left, top);
     pen.scale(unit, unit);
-    for (const feature of layer.features) draw(drawable(feature), unit);
+    for (const feature of layer.features) draw(feature, unit);
     pen.restore();
   }
 }
@@ -554,8 +636,8 @@ function drawNames(cells, colors) {
     drawPin(x, y, found.main ? "#d63b3b" : "#2f6fed");
     taken.push({ x, y: y - 12, wide: 11, high: 14 });
   }
-  const first = ({ found }) => (found === chosen ? 0 : found.main ? 1 : 2);
-  for (const { found, x, y } of [...pins].sort((a, b) => first(a) - first(b))) {
+  const weight = ({ found }) => (found === chosen ? 2 : 0) + (found.main ? 1 : 0);
+  for (const { found, x, y } of [...pins].sort((a, b) => weight(b) - weight(a))) {
     place(found.label, x, y + 13, 12, true, found === chosen || found.main);
   }
   if (view.zoom > 14) for (const cell of cells) writeStreets(cell, taken, isFree, write);
@@ -567,7 +649,7 @@ function writeStreets({ tile, z, x, y }, taken, isFree, write) {
   if (!layer) return;
   const onPage = ([px, py]) => [pageX((x + px / layer.extent) / 2 ** z), pageY((y + py / layer.extent) / 2 ** z)];
   for (const feature of layer.features) {
-    const { points, tags } = drawable(feature);
+    const { points, tags } = feature;
     const name = nameOf(tags);
     if (points.length < 2 || !name) continue;
     const middle = points.length >> 1;
@@ -596,7 +678,7 @@ function writePlaces(cells, place) {
   for (const { tile, z, x, y } of cells) {
     const layer = tile.layers.place;
     for (const feature of layer?.features ?? []) {
-      const { points, tags } = drawable(feature);
+      const { points, tags } = feature;
       const name = nameOf(tags);
       if (!points.length || !name) continue;
       const order = PLACE_ORDER[tags.class] ?? 6;
@@ -608,7 +690,7 @@ function writePlaces(cells, place) {
   names.sort((a, b) => a.order - b.order || a.rank - b.rank);
   for (const { order, name, at } of names) {
     if (order > 5 && view.zoom <= 13) continue;
-    place(name, ...at, order < 3 ? 15 : order < 4 ? 13 : 11, order < 4);
+    place(name, ...at, [15, 15, 15, 13][order] ?? 11, order < 4);
   }
 }
 
@@ -708,7 +790,11 @@ canvas.addEventListener("keydown", (event) => {
 });
 
 // Until it is moved, the map shows all that was found, whatever its size.
-new ResizeObserver(() => (shown && !moved ? fit() : redraw())).observe(canvas);
+new ResizeObserver(() => {
+  takeRoom();
+  if (shown && !moved) fit();
+  else redraw();
+}).observe($("frame"));
 
 ask("ui/initialize", {
   protocolVersion: "2026-01-26",
@@ -717,8 +803,7 @@ ask("ui/initialize", {
 }).then((answer) => {
   tell("ui/notifications/initialized", {});
   adopt(answer?.hostContext ?? {});
-  tell("ui/notifications/size-changed", { height: 420 });
-});
+}).catch(() => said || sayOnly("The map cannot be shown here."));
 </script>
 </body>
 </html>

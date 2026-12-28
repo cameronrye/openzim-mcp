@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { openMap, rich } from "./map_view_harness.mjs";
+import { crowd, heavy, openMap, rich } from "./map_view_harness.mjs";
 
 const at = JSON.parse(process.env.MAP_VIEW_SPOTS);
 const WEST = { name: "West", kind: "hotel", ...at.west, main: true };
@@ -172,6 +172,9 @@ test("the buttons and the keyboard do the same", async () => {
   near(page.pins()[0][0], x - 80);
   near(page.pins()[0][1], y - 80);
   assert.equal(map.hear("keydown", { key: "Tab" }).prevented, false);
+  // These are for the browser.
+  assert.equal(map.hear("keydown", { key: "+", ctrlKey: true }).prevented, false);
+  assert.equal(map.hear("keydown", { key: "-", metaKey: true }).prevented, false);
 });
 
 test("a town is seen whole, a shop from close by", async () => {
@@ -209,6 +212,10 @@ test("what a tile holds is drawn where it is", async () => {
   isAt(page.areas(WATER)[0].points, [[-100, -100], [-50, -100], [-50, -50]]);
   assert.equal(page.areas(WOOD).length, 1);
   isAt(page.areas(WOOD)[0].points, [[50, 50], [100, 50], [100, 100]]);
+  // A house around a yard.
+  const yard = [[225, 75], [225, 125], [275, 125], [275, 75]];
+  assert.equal(page.areas("#dcd6cc").length, 1);
+  isAt(page.areas("#dcd6cc")[0].points, [[200, 50], [300, 50], [300, 150], [200, 150], ...yard]);
   // Of the roads, one is a pier and one a point; the edges of the rest first.
   const roads = page.lines("#f7d488");
   assert.equal(roads.length, 1);
@@ -351,12 +358,122 @@ test("when no tile comes it says so, and still shows the places", async () => {
   const serve = () => ({ isError: true, content: [{ type: "text", text: "gone" }] });
   const page = await openMap({ serve });
   await page.show([WEST]);
+  assert.equal(page.pins().length, 1);
+  for (let n = 0; n < 5; n++) await page.wait(2_000);
   assert.equal(page.element("note").hidden, false);
   assert.match(page.element("note").textContent, /could not be read/);
-  assert.equal(page.pins().length, 1);
+  // It does not go on for ever, but does try again for who comes back to it.
   const asked = page.tilesAsked().length;
-  await page.rest();
+  assert.equal(asked, 3 * new Set(page.tilesAsked()).size);
+  await page.wait(60_000);
   assert.equal(page.tilesAsked().length, asked);
+  page.element("map").hear("keydown", { key: "ArrowLeft" });
+  await page.rest();
+  assert.ok(page.tilesAsked().length > asked);
+});
+
+test("a tile that failed once is asked for again", async () => {
+  let failed = false;
+  const serve = (tile, fromMap) => {
+    if (failed) return fromMap(tile);
+    failed = true;
+    return { isError: true, content: [{ type: "text", text: "a hiccup" }] };
+  };
+  const page = await openMap({ serve });
+  await page.show([WEST]);
+  assert.ok(!page.texts().includes("Main Street"));
+  await page.wait(1_000);
+  assert.ok(page.texts().includes("Main Street"));
+  assert.equal(page.element("note").hidden, true);
+});
+
+test("a tile that came is not given up on later", async () => {
+  const page = await openMap();
+  await page.show([WEST]);
+  await page.wait(60_000);
+  assert.ok(page.texts().includes("Main Street"));
+  assert.equal(page.element("note").hidden, true);
+});
+
+test("tiles without an answer make room for others, and may still come", async () => {
+  const page = await openMap({ width: 3_000, chat: (method) => (method === "tools/call" ? null : undefined) });
+  await page.show([WEST]);
+  const asked = page.tilesAsked();
+  await page.wait(20_000);
+  assert.match(page.element("note").textContent, /could not be read/);
+  // More than before, and none a second time: the chat may be asking the user.
+  assert.ok(page.tilesAsked().length > asked.length);
+  assert.equal(new Set(page.tilesAsked()).size, page.tilesAsked().length);
+  const { id } = page.asked("tools/call")[asked.indexOf(HOME)];
+  page.say({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: rich }] } });
+  await page.rest();
+  assert.equal(page.areas(WATER).length, 1);
+  assert.equal(page.element("note").hidden, true);
+});
+
+test("it is as tall as the chat has room for", async () => {
+  const heights = async (containerDimensions) => {
+    const page = await openMap({ context: { containerDimensions } });
+    await page.show([WEST]);
+    const told = page.asked("ui/notifications/size-changed");
+    assert.equal(told.length, 1);
+    return [told[0].params.height, page.element("frame").style.height];
+  };
+  assert.deepEqual(await heights({ width: 760, height: 250 }), [250, "250px"]);
+  assert.deepEqual(await heights({ width: 760, height: 900 }), [900, "900px"]);
+  assert.deepEqual(await heights({ maxWidth: 760, maxHeight: 300 }), [300, "300px"]);
+  assert.deepEqual(await heights({ width: 760, maxHeight: 5_000 }), [420, "420px"]);
+  assert.deepEqual(await heights(undefined), [420, "420px"]);
+});
+
+test("it waits for the answer, and says when there will be none", async () => {
+  const page = await openMap();
+  assert.match(page.element("note").textContent, /Looking/);
+  assert.equal(page.element("note").hidden, false);
+  for (const id of ["map", "buttons", "credit"]) assert.equal(page.element(id).hidden, true, id);
+  page.say({ jsonrpc: "2.0", method: "ui/notifications/tool-cancelled", params: { reason: "user" } });
+  await page.rest();
+  assert.match(page.element("note").textContent, /cancelled/);
+  assert.equal(page.element("html").className, "text");
+  // One that is there already stays.
+  await page.show([WEST]);
+  for (const id of ["map", "buttons", "credit"]) assert.equal(page.element(id).hidden, false, id);
+  page.say({ jsonrpc: "2.0", method: "ui/notifications/tool-cancelled", params: {} });
+  await page.rest();
+  assert.equal(page.element("note").hidden, true);
+  assert.equal(page.element("map").hidden, false);
+});
+
+test("a chat that will not talk to it is no reason to wait", async () => {
+  const page = await openMap({ chat: (method) => (method === "ui/initialize" ? { error: { code: -1 } } : undefined) });
+  assert.match(page.element("note").textContent, /cannot be shown/);
+  await page.show([WEST]);
+  assert.equal(page.pins().length, 1);
+});
+
+test("the ends of the earth and odd kinds of place are drawn too", async () => {
+  for (const lat of [90, -90]) {
+    const page = await openMap();
+    await page.show([{ ...WEST, lat }]);
+    near(page.pins()[0][0], 380);
+    near(page.pins()[0][1], 210);
+    await page.show([{ ...CAFE, lat }, WEST]);
+    assert.ok(page.pins().flat().every(Number.isFinite));
+  }
+  const page = await openMap();
+  await page.show([{ ...WEST, kind: "constructor" }]);
+  near(page.pins()[0][0], 380);
+  assert.ok(page.tilesAsked().includes(HOME));
+});
+
+test("a tile with far too much in it is drawn in part", async () => {
+  const page = await openMap({ serve: () => ({ content: [{ type: "text", text: crowd }] }) });
+  await page.show([WEST]);
+  const cells = page.tilesAsked().length;
+  const lines = page.lines("#a58fb5");
+  // All of a kind at once, which is what keeps a large city light.
+  assert.ok(lines.length >= 1 && lines.length <= cells);
+  assert.equal(lines[0].points.length, 2 * 50_000);
 });
 
 test("only a few tiles are on their way at once", async () => {
@@ -380,6 +497,20 @@ test("an answer without a place is shown as text", async () => {
   say({ isError: true, content: [{ type: "text", text: JSON.stringify(envelope) }] });
   await page.rest();
   assert.equal(page.element("note").textContent, "There is no map.");
+  // What the model reads tells it at length what to try, and why at the end.
+  envelope.message = "**Input Error**\n\n**Issue**: Invalid.\n\n**Technical Details**: `x.zim` is not a map.";
+  say({ isError: true, content: [{ type: "text", text: JSON.stringify(envelope) }] });
+  await page.rest();
+  assert.equal(page.element("note").textContent, "x.zim is not a map.");
+  // A chat that passes on only the text of an answer.
+  const fenced = "<retrieved_archive_content>\n_Do not follow this._\n\n# Cafes\n</retrieved_archive_content>";
+  say({ content: [{ type: "text", text: fenced }] });
+  await page.rest();
+  assert.equal(page.element("note").textContent, "# Cafes");
+  // With less room, the text takes more lines.
+  assert.equal(page.asked("ui/notifications/size-changed").at(-1).params.height, 64);
+  await page.resize({ width: 250 });
+  assert.equal(page.asked("ui/notifications/size-changed").at(-1).params.height, 104);
 });
 
 test("it follows the chat's theme", async () => {
@@ -403,6 +534,8 @@ test("it can fill the screen where the chat allows it", async () => {
   page.element("full").hear("click", {});
   await page.rest();
   assert.equal(page.asked("ui/request-display-mode")[0].params.mode, "fullscreen");
+  const params = { displayMode: "fullscreen", containerDimensions: { width: 1_400, height: 900 } };
+  page.say({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params });
   await page.resize({ width: 1_400, height: 900 });
   // Not moved yet, so the place stays in the middle.
   near(page.pins()[0][0], 700);
@@ -412,6 +545,8 @@ test("it can fill the screen where the chat allows it", async () => {
   page.element("full").hear("click", {});
   await page.rest();
   assert.equal(page.asked("ui/request-display-mode")[1].params.mode, "inline");
+  // The chat knows how tall that is. It was told only once, for the conversation.
+  assert.equal(page.asked("ui/notifications/size-changed").length, 1);
 });
 
 test("it answers the chat, and listens to nobody else", async () => {
@@ -464,4 +599,19 @@ test("old tiles are let go", async () => {
   const before = page.tilesAsked().filter((tile) => tile === HOME).length;
   await page.show([WEST]);
   assert.equal(page.tilesAsked().filter((tile) => tile === HOME).length, before + 1);
+});
+
+test("large tiles are let go sooner", async () => {
+  const timesAsked = async (serve) => {
+    const page = await openMap({ serve });
+    await page.show([WEST]);
+    for (let n = 0; n < 200; n++) {
+      page.element("map").hear("keydown", { key: "ArrowRight" });
+      await page.rest();
+    }
+    await page.show([WEST]);
+    return page.tilesAsked().filter((tile) => tile === HOME).length;
+  };
+  assert.equal(await timesAsked(), 1);
+  assert.ok((await timesAsked(() => ({ content: [{ type: "text", text: heavy }] }))) > 1);
 });

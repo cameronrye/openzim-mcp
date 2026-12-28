@@ -3,12 +3,26 @@
 // `openMap()` returns the page as a chat sees it: what it sends, and ways to
 // answer it, to move the pointer over it, and to look at what it drew.
 
-import { readFileSync } from "node:fs";
-import vm from "node:vm";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const html = readFileSync(process.env.MAP_VIEW_PAGE, "utf8");
 const script = html.match(/<script>([\s\S]*)<\/script>/)[1];
 const tiles = JSON.parse(readFileSync(process.env.MAP_VIEW_TILES, "utf8"));
+
+// What the page finds around it. Its script becomes a function of these, so that
+// every test gets a page of its own.
+const AROUND = [
+  "window", "self", "parent", "document", "addEventListener", "requestAnimationFrame", "setTimeout",
+  "clearTimeout", "performance", "matchMedia", "navigator", "ResizeObserver", "Path2D", "devicePixelRatio",
+];
+const folder = mkdtempSync(join(tmpdir(), "map-view-"));
+const file = join(folder, "page.mjs");
+writeFileSync(file, `export default function (${AROUND.join(", ")}) {${script}\n}\n`);
+const { default: run } = await import(pathToFileURL(file));
+rmSync(folder, { recursive: true });
 
 const DOTS = 2;
 
@@ -67,7 +81,7 @@ function fakeElement(id, drawn, size) {
     hidden: html.includes(`id="${id}" hidden`) || new RegExp(`id="${id}"[^>]*hidden`).test(html),
     style: {},
     dataset: {},
-    textContent: "",
+    textContent: html.match(new RegExp(`id="${id}"[^>]*>([^<]*)`))?.[1] ?? "",
     title: "",
     attributes: {},
     get clientWidth() {
@@ -76,8 +90,9 @@ function fakeElement(id, drawn, size) {
     get clientHeight() {
       return size.height;
     },
+    // A line of text, or two when there is less room for it.
     get offsetHeight() {
-      return 60;
+      return size.width < 400 ? 100 : 60;
     },
     getContext: () => fakeContext(drawn),
     setAttribute(name, value) {
@@ -95,7 +110,7 @@ function fakeElement(id, drawn, size) {
   };
 }
 
-export const rich = tiles.rich;
+export const { rich, crowd, heavy } = tiles;
 
 export const settle = async () => {
   for (let n = 0; n < 30; n++) await new Promise((done) => setImmediate(done));
@@ -189,6 +204,7 @@ export async function openMap({ context = {}, width = 760, serve, chat } = {}) {
       result = (serve ?? fromMap)(params.arguments, fromMap);
     }
     if (result === null) return;
+    if (result?.error) return page.say({ jsonrpc: "2.0", id, error: result.error });
     page.say({ jsonrpc: "2.0", id, result });
   }
   const world = {
@@ -209,12 +225,9 @@ export async function openMap({ context = {}, width = 760, serve, chat } = {}) {
     },
     Path2D: FakePath,
     devicePixelRatio: DOTS,
-    atob,
-    TextDecoder,
-    console,
   };
   world.window = world.self = world;
-  vm.runInNewContext(script, world);
+  run(...AROUND.map((name) => world[name]));
   await page.rest();
   return page;
 }
