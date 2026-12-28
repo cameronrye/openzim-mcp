@@ -35,6 +35,7 @@ from openzim_mcp.library import (
     archive_names,
     described,
     fit,
+    is_called,
     meaning_asked,
     on_a_journey,
     share_said,
@@ -75,6 +76,10 @@ _TRAVEL_FIRST = 0.3
 _DESCRIBES = ("Name", "Title", "Description", "Language", "Creator", "Scraper", "Tags")
 _MOST_METADATA = 2_000
 _MOST_WORDS = 8
+# No question says more than this, and each word of it takes a while to look up.
+_MOST_TO_LOOK_UP = 40
+# A page this many times as long as another has more to say of the same thing.
+_SAYS_MORE = 4
 _AROUND_A_WORD = "\"'“”‘’.,;:!?()[]"
 
 
@@ -135,14 +140,19 @@ def _titled(archive: Archive, text: str, most: int) -> List[str]:
     return list(search.getResults(0, most))
 
 
-def _best_pages(archive: Archive, text: str, name: str = "") -> Tuple[List[Page], int]:
+def _best_pages(
+    archive: Archive, text: str, name: str = "", typed: str = ""
+) -> Tuple[List[Page], int]:
     """An archive's best pages for ``text``, and how many hold its words.
 
     ``name`` is what was asked with its small words: "Will Smith" is about "Smith",
-    but there is a page called just that.
+    but there is a page called just that. And ``typed`` is all of it: "Don't Tell
+    Me" is a song.
     """
     paths: List[str] = []
     matches = 0
+    text = " ".join(list(dict.fromkeys(text.split()))[:_MOST_TO_LOOK_UP])
+    name = " ".join(name.split()[:_MOST_TO_LOOK_UP])
     if archive.has_fulltext_index:
         search = _zim_ops_mod.Searcher(archive).search(
             _zim_ops_mod.Query().set_query(text)
@@ -152,7 +162,24 @@ def _best_pages(archive: Archive, text: str, name: str = "") -> Tuple[List[Page]
     paths += _titled(archive, text, _BY_TITLE)
     if name and name != text:
         paths += _titled(archive, name, _BY_TITLE)
-    return _pages(archive, paths), matches
+    pages = _pages(archive, paths)
+    if typed and typed not in (text, name) and len(typed.split()) <= _MOST_WORDS:
+        known = {page.path for page in pages}
+        pages += [
+            page
+            for page in _pages(archive, _titled(archive, typed, _BY_TITLE))
+            if page.path not in known and is_called(page.title, typed)
+        ]
+    return pages, matches
+
+
+def _page_called(archive: Archive, name: str) -> Optional[str]:
+    """The path of a page called ``name``, or what one of them is called."""
+    for form in (name, *singular_forms(name)):
+        for title in dict.fromkeys((form[:1].upper() + form[1:], form)):
+            if archive.has_entry_by_title(title):
+                return str(archive.get_entry_by_title(title).path)
+    return None
 
 
 def _named_after_part(archive: Archive, text: str, query: str) -> List[Tuple[int, str]]:
@@ -170,10 +197,13 @@ def _named_after_part(archive: Archive, text: str, query: str) -> List[Tuple[int
             if only_small_words(part) or f"{part} of " in query:
                 # "Side effects" is not what "side effects of ibuprofen" is on.
                 continue
-            for name in (part, *singular_forms(part)):
-                for title in dict.fromkeys((name[:1].upper() + name[1:], name)):
-                    if archive.has_entry_by_title(title):
-                        found.append((at, archive.get_entry_by_title(title).path))
+            path = _page_called(archive, part)
+            before = _page_called(archive, " ".join(words[:at])) if at else None
+            if before and not archive.get_entry_by_path(before).is_redirect:
+                # Of "ibuprofen side effects", either page may be the one.
+                continue
+            if path:
+                found.append((at, path))
         if found:
             return found
     return []
@@ -286,7 +316,7 @@ class _LibraryMixin:
         """How well the pages of one archive fit ``query``."""
         text = subject(query)
         instead = ""
-        pages, matches = _best_pages(archive, text, search_words(query))
+        pages, matches = _best_pages(archive, text, search_words(query), query)
         if not pages:
             rest = without_its_name(text, about)
             if rest and rest != text:
@@ -359,6 +389,22 @@ class _LibraryMixin:
 
         return self._each_archive(look, only)
 
+    def says_little(self, name: str, other: str, only: str) -> bool:
+        """Whether the page called ``name`` has little to say next to ``other``.
+
+        "The Sun" is five lines that send the reader to "Sun". "The Wall" is an
+        album, and has as much to say as "Wall".
+        """
+        found = [self.archives_with(each, only=only) for each in (name, other)]
+        if not all(found):
+            return False
+        with _zim_ops_mod.zim_archive(self._validate_zim_path(only)) as archive:
+            its_size, others_size = (
+                archive.get_entry_by_path(fits[0].pages[0].path).get_item().size
+                for fits in found
+            )
+        return bool(others_size >= _SAYS_MORE * its_size)
+
     def archives_with_a_part(self, query: str) -> Fits:
         """The archives with a page called what most of ``query`` is about.
 
@@ -375,7 +421,7 @@ class _LibraryMixin:
             for at, named in _named_after_part(archive, text, query):
                 for page in _pages(archive, [named]):
                     share = share_said(asked, page.title)
-                    if share > 0.5 or (share == 0.5 and at == 0):
+                    if share > 0.5 or (share >= 0.5 and at == 0):
                         size = math.log1p(archive.article_count) / 100
                         score = share + size
                         fit = Fit(str(path), score, (page,), instead=page.title)

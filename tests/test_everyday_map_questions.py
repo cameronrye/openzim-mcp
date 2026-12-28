@@ -130,6 +130,32 @@ def _rows() -> List[Tuple[str, str, str, Any]]:
     add("poi", 46.5015, 15.0015, **{"class": "bank"})
     poi(46.507, 15.006, "Kāneʻohe Pub", "bar")
     poi(46.507, 15.008, "दिल्ली", "bar")
+    poi(46.505, 15.005, "Northend", "bar")
+    poi(46.505, 15.006, "Bank of Otherton", "bank")
+    poi(46.9, 15.13, "Lusk", "museum")
+    poi(46.905, 15.11, "Saint Olaf Clinic", "clinic")
+    add("place", 46.41, 15.32, name="Far Point", **{"class": "village"})
+    poi(46.221, 15.312, "Far Point Cafe", "cafe")
+    poi(46.505, 15.012, "Marina", "jewelry")
+    poi(46.506, 15.013, "Boats of Harbour", "marina")
+    poi(46.507, 15.013, "Basilica Museum", "museum")
+    poi(46.507, 15.014, "Basilica of the Sea", "place_of_worship")
+    poi(46.201, 15.301, "Citadel", "museum")
+    add("poi", 46.503, 15.008, name="Citadel", rank=1, **{"class": "insurance"})
+    tags = {"class": "hamlet", "name_xx": "Santa Luzia, West Goza"}
+    add("place", 46.25, 15.32, name="Santa Luzija", **tags)
+    add("place", 46.47, 15.02, name="Santa Luzia", **{"class": "village"})
+    add("place", 46.79, 15.31, far=True, name="Saint Olaf", **{"class": "village"})
+    poi(46.504, 15.009, "Collegiate Chapel of Saint Olaf", "place_of_worship")
+    add("place", 46.27, 15.31, name="San Polo Hill", **{"class": "quarter"})
+    poi(46.221, 15.311, "San Polo Cafe", "cafe")
+    poi(46.202, 15.302, "Old Chapel in the Citadel", "place_of_worship")
+    add("place", 46.40, 15.31, far=True, name="Northend", **{"class": "village"})
+    add("poi", 46.23, 15.31, name="Sailor", name_xx="Northend", **{"class": "statue"})
+    poi(46.511, 15.012, "Top of the World", "viewpoint")
+    lane = [(46.512, 15.012), (46.512, 15.014)]
+    tags = {"name": "Paris Lane", "class": "service"}
+    add_line(detailed, "transportation_name", lane, tags)
     for lat, lon in (HARBOUR, VICTORIA, OTHER):
         street(lat + 0.001, lon, "Church Street")
         street(lat + 0.002, lon, "Station Road")
@@ -276,14 +302,150 @@ class TestWhichPlaceIsMeant:
             question = parse_map_question("cafes near me")
             assert ops.map_knows(archive, map_zim, question, wait=False) == []
 
+    @pytest.mark.parametrize(
+        ("query", "known"),
+        [
+            ("cafes near me", True),
+            ("RESTAURANTS NEAR ME", True),
+            ("what is near me", True),
+            ("where is the nearest hospital", True),
+            ("nearest bus stop", True),
+            ("how far is Victoria from here", True),
+            ("how do I get to my hotel", True),
+            ("Italian restaurants near me", True),
+            ("zebras near Harbour", True),
+            ("where is Victoria, Goza", True),
+            ("cafes near Victoria, Seychelles", True),
+            ("Don't Stand So Close to Me", False),
+            ("Throw Your Arms Around Me", False),
+            ("Close to Us", False),
+            ("close to me", False),
+            ("stars near us", False),
+            ("where is the closest galaxy", False),
+            ("distance from here to the moon", False),
+            ("how far is Hawaii from US", False),
+            ("Around the World in Eighty Days", False),
+            ("where is Victoria, Seychelles", False),
+        ],
+    )
+    def test_what_only_sounds_like_a_place(
+        self, ops: ZimOperations, map_zim: Path, query: str, known: bool
+    ) -> None:
+        """Songs, films and stars are not on a map that somebody also has."""
+        question = parse_map_question(query)
+        with zim_archive(map_zim) as archive:
+            found = question and ops.map_knows(archive, map_zim, question, wait=True)
+        assert (found is not None) is known
+
     def test_a_name_that_reads_like_us(self, ask: Any) -> None:
+        assert _where_nobody_knows(MapQuestion("far", "US", "Harbour")) == ""
         assert _where_nobody_knows(MapQuestion("where", "", "US")) == ""
+        assert _where_nobody_knows(MapQuestion("where", "", "us")) == ""
+        assert _where_nobody_knows(MapQuestion("where", "", "my hotel")) != ""
         assert _where_nobody_knows(MapQuestion("near", "", "us")) != ""
 
     def test_which_name_is_missing(self, ask: Any) -> None:
         """Not the one that another way to read the question left over."""
         answer = ask("distance between Harbour and Nowhere and Victoria")
         assert 'No place called "Nowhere and Victoria"' in answer
+
+    @pytest.mark.parametrize(
+        ("query", "place"),
+        [
+            ("where is the Citadel, Goza", "- Citadel (museum"),
+            ("what is near the Citadel, Victoria", "near Citadel"),
+            ("where is Citadel in the Goza", "- Citadel (museum"),
+            ("where is Church Street, Oldtown, Goza", "near Victoria: 46.20"),
+            ("where is Northend, Goza", "- Northend (village): 46.4"),
+            ("how far is Northend, Goza from Victoria", "22"),
+            ("where is the Citadel", "- Citadel (museum"),
+            ("where is the marina", "- Boats of Harbour (marina)"),
+            ("where is Marina", "- Marina (jewelry"),
+            ("where is the basilica", "- Basilica of the Sea"),
+            ("where is the basilica in Harbour", "- Basilica of the Sea"),
+            ("where is St Olaf, Harbour", "- Collegiate Chapel"),
+            ("where is St Olaf", "- Saint Olaf (village)"),
+            ("where is San Polo, Goza", "- San Polo Hill (quarter)"),
+            ("where is Santa Luzia, Goza", "- Santa Luzija (hamlet)"),
+            ("where is Northend, Harbour", "- Northend (bar)"),
+            ("where is Otherton, Harbour", "- Otherton (town)"),
+            ("where is Far Point, Goza", "- Far Point (village)"),
+            ("where is St Olaf, Farland", "- Saint Olaf (village)"),
+            ("where is the Hypogeum, Farland", "- Saflieni Hypogeum"),
+            ("where is the Hypogeum, Nowhere", "- Saflieni Hypogeum"),
+            ("where is Lusk", "- Lusk (town)"),
+        ],
+    )
+    def test_a_place_in_an_area(self, ask: Any, query: str, place: str) -> None:
+        answer = ask(query)
+        first = answer.split("\n- ")[1] if query.startswith("where") else answer
+        assert place in f"- {first}"
+        assert "in the Citadel" not in first[:60]
+        assert "Northend" not in query or "Sailor" not in answer
+
+    def test_on_an_island_and_not_beyond_it(self, ask: Any) -> None:
+        answer = ask("where is Church Street, Goza")
+        assert "near Victoria" in answer and "near Harbour" not in answer
+        assert "Oldtown (suburb)" not in ask("where is Oldtown, Goza")
+
+    def test_a_part_of_a_name_in_another_town(self, ask: Any) -> None:
+        """The Hypogeum is in Harbour, and Otherton has none."""
+        assert "No place called" in ask("bars near the Hypogeum, Otherton")
+        assert "Saflieni Hypogeum" in ask("bars near the Hypogeum, Harbour")
+
+    def test_commas_with_nothing_between_them(self, ask: Any) -> None:
+        answer = ask("where is Church Street,,,, Victoria")
+        assert "near Victoria: 46.20" in answer and "Nothing on this" not in answer
+        assert "Nothing on this" not in ask("where is Harbour, 46.5, 15.0")
+
+    @pytest.mark.parametrize("name", ["Paris", "the World", "the Hypogeum, Nowhere"])
+    def test_not_a_part_of_another_name(self, ask: Any, name: str) -> None:
+        assert f'No place called "{name}"' in ask(f"restaurants near {name}")
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "where is Victoria, Seychelles",
+            "how far is Victoria, Seychelles from Harbour",
+            "directions from Victoria, Seychelles to Church Street, Victoria",
+            "what is near Victoria, Seychelles",
+        ],
+    )
+    def test_an_area_that_is_not_on_the_map(self, ask: Any, query: str) -> None:
+        answer = ask(query)
+        assert "Victoria (town)" in answer or "Victoria" in answer
+        assert 'Nothing on this map is called "Seychelles"' in answer
+        assert len(ask(query, max_chars=600)) <= 600
+        assert "Nothing on this map" not in ask(query.replace("Seychelles", "Goza"))
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "where is the nearest hospital from Harbour",
+            "where is the nearest hospital Harbour",
+            "where is the closest hospital, Harbour?",
+            "nearest hospital by Harbour",
+            "where is the nearest hospital in Harbour",
+            "nearest hospital to Harbour",
+        ],
+    )
+    def test_the_nearest_to_a_place(self, ask: Any, query: str) -> None:
+        answer = ask(query)
+        assert "General Hospital" in answer and "Vaccination" not in answer
+
+    @pytest.mark.parametrize(
+        ("query", "what", "place"),
+        [
+            ("nearest galaxy to Earth", "galaxy", "Earth"),
+            ("nearest Italian restaurant Harbour", "Italian restaurant", "Harbour"),
+            ("closest bus stop", "bus stop", "here"),
+            ("near Harbour", "", "Harbour"),
+        ],
+    )
+    def test_what_is_the_nearest_to_what(
+        self, query: str, what: str, place: str
+    ) -> None:
+        assert parse_map_question(query) == MapQuestion("near", what, place)
 
     def test_peaks_are_not_cliffs(self, ask: Any) -> None:
         answer = ask("peaks near Harbour")

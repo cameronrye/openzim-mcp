@@ -309,6 +309,7 @@ def fit(
     # " | Based Cooking", on every page there is, says nothing about this one.
     on_all = set.intersection(*titles) - set(asked) if len(titles) > 3 else set()
     name = search_words(query)
+    says_the = _LEADING_ARTICLE.match(query)
     has_small_words = len(_words(_LEADING_ARTICLE.sub("", name))) > len(asked)
     ranked = []
     exact = False
@@ -319,11 +320,13 @@ def fit(
         spare = min(held / (len(title - on_all) or 1), 1.0)
         called = pages[at].title
         if is_called(called, name) or is_called(called, query):
-            spare = 1.0
+            # "Hives" are a rash, and "The Hives" a band.
+            its_own = _LEADING_ARTICLE.match(called) and not says_the
+            spare = max(spare, _CALLED_MORE) if its_own else 1.0
         elif is_called(strip_site_suffix(called), name):
             # "Diabetes | Type 1 Diabetes | Type 2 Diabetes | MedlinePlus"
             spare = max(spare, _CALLED_MORE)
-        elif has_small_words:
+        elif has_small_words and share >= 1:
             spare = min(spare, _CALLED_LESS)
         exact = exact or (share >= 1 and spare >= 1)
         worth = share * (0.7 + 0.3 * spare)

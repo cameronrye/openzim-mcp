@@ -4054,6 +4054,11 @@ class SimpleToolsHandler(
         # on Wikipedia, so the normalisation is lossless.
         if "_" in topic:
             topic = topic.replace("_", " ").strip()
+        without_the = re.sub(r"^the\s+", "", topic, flags=re.IGNORECASE)
+        if without_the != topic and self.zim_operations.says_little(
+            topic, without_the, zim_file_path
+        ):
+            topic = without_the
         explicit_disambig = self._try_explicit_disambig_page(
             topic, zim_file_path, options
         )

@@ -423,22 +423,23 @@ _TAIL_LEADING_ON_RE = re.compile(r"^on\s+", re.IGNORECASE)
 _OBJECT_DETERMINERS = frozenset({"the", "a", "an", "this", "that"})
 
 
-# These are what they are called: the web page, a front page, data entry.
+# These are what they are called: the web page, the whole article, data entry.
 _KINDS_OF_PAGE = (
-    r"(?:blank|current|data|definite|double|entire|first|front|full|home|indefinite"
-    r"|landing|last|main|man|new|next|previous|same|title|web|whole)"
+    r"(?:(?:blank|current|double|entire|first|full|last|main|new|next|previous|same"
+    r"|whole)\s+(?:article|entry|page)|(?:front|home|landing|man|title|web)\s+page"
+    r"|(?:in)?definite\s+article|data\s+entry)"
 )
 # ``Open the elephant article``: the name comes first. And ``the article about
 # chess``, as part of a longer request.
 _NAME_BEFORE_THE_NOUN = (
     r"^\W*(?:(?:please|(?:can|could|would|will)\s+you)\s+)*"
     r"(?:get|show|read|display|fetch|open)\s+(?:(?:me|us)\s+)?the\s+"
-    rf"(?!(?:{_KINDS_OF_PAGE}\s+)?(?:article|entry|page)\b)(?!.*\b(?:about|for|from|in|of|on|to)\s+(?:the|this)\b)"
+    rf"(?!(?:{_KINDS_OF_PAGE}|article|entry|page)\b)(?!.*\b(?:about|for|from|in|of|on|to)\s+(?:the|this)\b)"
     r"(\S.*?)\s+(?:article|entry|page)\W*$"
 )
 _THE_PAGE_ON_RE = re.compile(
     r"^(?:the|an?)\s+(?:wiki(?:pedia)?\s+)?(?:article|entry|page)\s+(?:about|called|entitled|named|on|titled)"
-    rf"\s+(?P<after>\S.*)$|^the\s+(?!{_KINDS_OF_PAGE}\s+(?:article|entry|page)$)"
+    rf"\s+(?P<after>\S.*)$|^the\s+(?!{_KINDS_OF_PAGE}$)"
     r"(?P<before>\S.*?)\s+(?:article|entry|page)$",
     re.IGNORECASE,
 )

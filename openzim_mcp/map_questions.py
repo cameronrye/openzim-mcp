@@ -94,6 +94,14 @@ _LEADS = (
 _FILLERS = frozenset({"a", "all", "an", "any", "some", "the", "there"})
 _TRAILERS = frozenset({"are", "is", "located", "that", "there"})
 _NEAREST = frozenset({"closest", "nearest"})
+# What can stand between "the nearest hospital" and what it is the nearest to.
+_NEAREST_TO = frozenset("around at by from in near of on to".split())
+_MOST_WORDS_IN_A_KIND = 4
+# Where somebody is, which nothing here knows.
+HERE = frozenset(
+    "current location|here|me|my current location|my home|my hotel|my house"
+    "|my location|my place|my position|us|where i am".split("|")
+)
 _NEAR = (
     ("close", "to"),
     ("closest", "to"),
@@ -187,13 +195,18 @@ def parse_map_question(query: str) -> Optional[MapQuestion]:
     if start == len(low):
         return None
 
-    if low[start] in _NEAREST and "to" in low[start + 2 :]:
-        at = low.index("to", start + 2)
-        return _question("near", words[start + 1 : at], words[at + 1 :])
+    if low[start] in _NEAREST:
+        nearest = _nearest_question(words[start + 1 :])
+        if nearest:
+            return nearest
     for at in range(start, len(low)):
         size = next((len(n) for n in _NEAR if tuple(low[at : at + len(n)]) == n), 0)
         if size:
-            return _question("near", words[start:at], words[at + size :])
+            place = words[at + size :]
+            if at == start and not lead and " ".join(place).lower() in HERE:
+                # "Close to me" is a song. "What is close to me" is a question.
+                return None
+            return _question("near", words[start:at], place)
         if low[at] == "at" and parse_coordinates(" ".join(words[at + 1 :])):
             return _question("near", words[start:at], words[at + 1 :])
         if low[at] == "in":
@@ -204,6 +217,24 @@ def parse_map_question(query: str) -> Optional[MapQuestion]:
                 return _question("in", words[start:at], words[at + 1 :])
     if lead[:1] in (("where",), ("where's",)):
         return _question("where", [], words[len(lead) :])
+    return None
+
+
+def _nearest_question(words: List[str]) -> Optional[MapQuestion]:
+    """What follows "nearest": "hospital from Mosta", "hospital Mosta", "hospital".
+
+    With nothing to start from, that is where somebody is.
+    """
+    low = [word.lower().strip(",") for word in words]
+    for size in range(min(len(low), _MOST_WORDS_IN_A_KIND), 0, -1):
+        if is_kind(" ".join(low[:size])) or is_kind(low[size - 1]):
+            place = words[size:]
+            if place and low[size] in _NEAREST_TO:
+                place = place[1:]
+            return _question("near", [_name(words[:size])], place or ["here"])
+    if "to" in low[1:]:
+        at = low.index("to", 1)
+        return _question("near", words[:at], words[at + 1 :])
     return None
 
 
@@ -385,6 +416,8 @@ def fold_name(name: str) -> str:
 # with "@" is a tile layer and one starting with "!" is ruled out; any other
 # matches a feature's class or subclass.
 _SIGHTS = "attraction castle gallery monument museum ruins theatre viewpoint zoo"
+SIGHTS = frozenset(_SIGHTS.split())
+_PEAKS = "@mountain_peak !arete !cliff !ridge !saddle"
 _KINDS: Dict[str, str] = {
     "accommodation": "lodging hotel hostel guest_house motel",
     "airport": "@aerodrome_label aerodrome",
@@ -437,7 +470,7 @@ _KINDS: Dict[str, str] = {
     "grocery store": "grocery supermarket convenience greengrocer",
     "gym": "fitness_centre sports_centre gym",
     "hardware store": "hardware doityourself",
-    "hill": "@mountain_peak !arete !cliff !ridge !saddle",
+    "hill": _PEAKS,
     # Tiles count clinics among them, down to a place for vaccinations.
     "hospital": "hospital !clinic !doctors !nursing_home",
     "hotel": "hotel",
@@ -448,14 +481,14 @@ _KINDS: Dict[str, str] = {
     "mechanic": "car_repair",
     "metro station": "subway subway_entrance",
     "mosque": "muslim mosque",
-    "mountain": "@mountain_peak !arete !cliff !ridge !saddle",
+    "mountain": _PEAKS,
     "mountain hut": "alpine_hut wilderness_hut",
     "movie theater": "cinema",
     "neighborhood": "suburb quarter neighbourhood",
     "neighbourhood": "suburb quarter neighbourhood",
     "off licence": "alcohol alcohol_shop wine",
     "park": "@park park",
-    "peak": "@mountain_peak !arete !cliff !ridge !saddle",
+    "peak": _PEAKS,
     "pet shop": "pet",
     "petrol station": "fuel gas_station !charging_station",
     "pharmacy": "pharmacy chemist",

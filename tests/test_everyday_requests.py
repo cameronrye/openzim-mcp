@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import pytest
 
 from openzim_mcp.intent_parser import IntentParser
-from openzim_mcp.library import term_asked
+from openzim_mcp.library import About, Page, fit, term_asked
 from openzim_mcp.question_words import without_a_greeting
 from openzim_mcp.simple_tools import SimpleToolsHandler
 from openzim_mcp.title_promotion import (
@@ -22,6 +22,8 @@ from openzim_mcp.title_promotion import (
     passes_z4,
     singular_forms,
 )
+from openzim_mcp.zim import library as zim_library
+from openzim_mcp.zim.archive import zim_archive
 
 from ._map_archive_helpers import _Item, write_zim
 from .conftest_v2_fixtures import make_zim_ops
@@ -849,6 +851,17 @@ class TestTheSizeOfAnArchive:
         _write(tmp_path / "d", "d", {"Flu shot": "In the arm.", "One": "A flu shot."})
         assert "From `d.zim`" in _ask(_handler(tmp_path), "flu shot")
 
+    def test_nor_for_a_name_with_an_article(self, tmp_path: Path) -> None:
+        """Who types "hives" has a rash. The band is called The Hives."""
+        many = {f"Page {n}": "Nothing." for n in range(300)}
+        _write(tmp_path, "a", {"The Hives": "A band.", "The Hague": "A city.", **many})
+        few = {f"Itch {n}": "Hives." if n < 5 else "A cold." for n in range(60)}
+        _write(tmp_path, "b", {"Hives | Rash | Health": "Itchy spots.", **few})
+        handler = _handler(tmp_path)
+        assert "From `b.zim`" in _ask(handler, "hives")
+        assert "From `a.zim`" in _ask(handler, "the hives")
+        assert "A city" in _ask(handler, "hague")
+
     def test_nor_for_words_that_are_only_like_it(self, tmp_path: Path) -> None:
         many = {f"Living with your {n}": "Ask a doctor." for n in range(300)}
         _write(tmp_path, "a", many)
@@ -936,3 +949,127 @@ class TestAPageOnAPartOfIt:
         _write(tmp_path, "b", {"Smith": "Works iron.", "One": "Two."})
         found = _handler(tmp_path).zim_operations.fitting_archives("Will Smith")
         assert "Will Smith" in [page.title for page in found[0].pages]
+
+
+SONGS = {
+    "Don't Tell Me": "A song by Madonna.",
+    "I Want To Know What Love Is": "A song by Foreigner.",
+    "What About Us": "A song by Pink.",
+    "Love": "A strong feeling.",
+    "Iron": "A metal. Its atomic number is 26.",
+    "Atomic number": "How many protons there are.",
+    "Granite": "A type of rock.",
+    "Rock": "What a mountain is made of.",
+    "Neptune": "The planet furthest out.",
+    "Naiad": "A moon of Neptune. What about Neptune? Neptune is near.",
+    "The Sun": "May mean Sun. " * 5,
+    "Sun": "The star nearest to us. " * 28,
+    "Web": "What a spider makes.",
+    "The Wall": "An album. " * 9,
+    "Wall": "Made of bricks. " * 3,
+    "Side effect": "What was not wanted.",
+    "Ibuprofen": "It helps against pain.",
+}
+
+
+@pytest.fixture(scope="module")
+def songs(tmp_path_factory: pytest.TempPathFactory) -> SimpleToolsHandler:
+    folder = tmp_path_factory.mktemp("songs")
+    _write(folder, "pedia", SONGS)
+    words = {"tell": "To say.", "telling": "Saying.", "love": "To like very much."}
+    _write(folder, "words", words, Name="wiktionary_en", Title="Wiktionary")
+    drugs = {f"Ibuprofen dose {n}": "Side effects of ibuprofen." for n in range(5)}
+    _write(folder, "drugs", drugs)
+    return _handler(folder)
+
+
+class TestATitleThatReadsLikeARequest:
+    @pytest.mark.parametrize(
+        ("query", "holds"),
+        [
+            ("Don't Tell Me", "A song by Madonna"),
+            ("I Want To Know What Love Is", "A song by Foreigner"),
+            ("i want to know what love is", "A strong feeling"),
+            ("What About Us", "A song by Pink"),
+            ("and what about Neptune?", "The planet furthest out"),
+            ("what about Neptune", "The planet furthest out"),
+            ("the sun", "The star nearest to us"),
+            ("tell me about the sun", "The star nearest to us"),
+            ("the wall", "An album"),
+            ("open the web article", "What a spider makes"),
+        ],
+    )
+    def test_opens_its_page(
+        self, songs: SimpleToolsHandler, query: str, holds: str
+    ) -> None:
+        assert holds in _ask(songs, query)
+
+    @pytest.mark.parametrize(
+        ("query", "asked"),
+        [
+            ("tell me what type of rock granite is", "what type of rock is granite"),
+            ("do you know what element Au is?", "what element is Au"),
+            ("tell me what colour the sky is", "what colour is the sky"),
+            ("tell me what year it was", "what year was it"),
+            ("tell me what a volcano is", "what is a volcano"),
+            ("what about us", "what about us"),
+            ("what about when it rains", "what about when it rains"),
+            ("how about Neptune", "tell me about Neptune"),
+        ],
+    )
+    def test_is_read_as_it_was_meant(self, query: str, asked: str) -> None:
+        assert without_a_greeting(query) == asked
+
+    def test_two_things_that_both_have_a_page(self, tmp_path: Path) -> None:
+        """Not the page on side effects, which says nothing of the medicine."""
+        pages = {
+            "Side effect": "What was not wanted.",
+            "Ibuprofen": "It helps against pain.",
+            "Black hole": "Nothing gets out of one.",
+            "Celebrity": "Somebody whom many know.",
+        }
+        _write(tmp_path, "a", pages, [("Famous", "Celebrity")])
+        _write(tmp_path, "b", {"Rowing": "With oars.", "Sailing": "With sails."})
+        handler = _handler(tmp_path)
+        assert "What was not wanted" not in _ask(handler, "ibuprofen side effects")
+        assert "Nothing gets out" in _ask(handler, "famous black holes")
+
+    def test_how_well_an_archive_with_half_of_it_fits(self) -> None:
+        """A name that lacks more than the small words is no worse for those."""
+        about = About(frozenset(), 100)
+        pages = [Page("Iron", "Iron")]
+        fits = [
+            fit("a.zim", query, about, pages, 9)
+            for query in ("atomic number of iron", "atomic number iron")
+        ]
+        assert fits[0] and fits[1] and fits[0].score == fits[1].score
+
+
+def test_a_word_that_is_said_a_thousand_times(
+    several: SimpleToolsHandler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Looking up each of them took a library of 15 archives half a minute."""
+    looked: List[int] = []
+    real = zim_library._titled
+
+    def titled(archive: Any, text: str, most: int) -> List[str]:
+        looked.append(len(text.split()))
+        return real(archive, text, most)
+
+    monkeypatch.setattr(zim_library, "_titled", titled)
+    several.zim_operations.fitting_archives("whale " * 1000)
+    assert looked and max(looked) <= 40
+
+
+def test_a_title_of_small_words_is_looked_up_as_typed(tmp_path: Path) -> None:
+    """Of "Don't Tell Me", only "tell" says something, and many pages hold it."""
+    others = {f"Tell {n}": "Tell. Tell." for n in range(30)}
+    titles = {"Don't Tell Me": "A song.", "Don't Tell Me That": "Another."}
+    path = _write(tmp_path, "a", {**others, **titles})
+    with zim_archive(Path(path)) as archive:
+        for typed, found in (("Don't Tell Me", True), ("", False)):
+            pages, _ = zim_library._best_pages(archive, "Tell", "Tell", typed)
+            called = [page.title for page in pages]
+            assert ("Don't Tell Me" in called) is found
+            assert "Don't Tell Me That" not in called
+            assert len(set(called)) == len(called)

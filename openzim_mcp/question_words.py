@@ -87,7 +87,18 @@ _ASKED_BACKWARDS_RE = re.compile(
     r"^\W*(?:(?:please|kindly|(?:can|could|would|will)\s+you)\s+){0,3}"
     r"(?:(?:tell|show)\s+(?:me|us)|explain(?:\s+to\s+(?:me|us))?|do\s+you\s+know"
     r"|i\s+(?:want|need)\s+to\s+know|i['\u2019]d\s+like\s+to\s+know)"
-    r"\s+(who|what|where)\s+(\S.{0,200}?)\s+(is|are|was|were)[\s?.!]*$",
+    r"\s+(who|where|what(?:\s+(?:city|colou?r|country|element|family|form|group|kind"
+    r"|language|part|size|sort|species|type|year)(?:\s+of\s+(?:(?:an?|the)\s+)?\w+)?"
+    r"(?=\s+\S+\s+(?:is|are|was|were)\b|\s+(?:an?|the)\s))?)"
+    r"\s+(\S.{0,200}?)\s+(is|are|was|were)[\s?.!]*$",
+    re.IGNORECASE,
+)
+# "I Want To Know What Love Is" and "What About Us" are songs.
+_IS_A_TITLE = re.compile(r"\W*\w+(?:['\u2019]\w+)?\s+[A-Z]")
+# "And what about Neptune?"
+_WHAT_ABOUT_RE = re.compile(
+    r"^\W*(?:(?:and|so)\s+)?(?:what|how)\s+about\s+(?!(?:how|if|it|me|that|them|this"
+    r"|us|what|when|where|who|why|you)\b)(?=\w)",
     re.IGNORECASE,
 )
 # "Claude, tell me about whales". Any other name is what it is about: "Saturn,
@@ -140,7 +151,9 @@ def without_a_greeting(query: str) -> str:
     leads = (_GREETING_RE, _SPOKEN_LEAD_RE, _SAID_BEFORE_RE, _CALLED_BY_NAME_RE)
     for lead in leads:
         query = lead.sub("", query, count=1)
-    query = _ASKED_BACKWARDS_RE.sub(r"\1 \3 \2", query)
+    if not _IS_A_TITLE.match(query):
+        query = _ASKED_BACKWARDS_RE.sub(r"\1 \3 \2", query)
+        query = _WHAT_ABOUT_RE.sub("tell me about ", query)
     return _TELL_ME_WHO_RE.sub("", query, count=1)
 
 
