@@ -24,7 +24,7 @@ from openzim_mcp.map_routes import _thinned
 from openzim_mcp.map_view import place_in, without_the_map
 from openzim_mcp.mapindex.registry import IndexState
 from openzim_mcp.server import OpenZimMcpServer
-from openzim_mcp.tools.zim_map import _which_map, loaded_maps
+from openzim_mcp.tools.zim_map import _meant, _which_map, loaded_maps
 from openzim_mcp.zim_operations import ZimOperations
 
 from ._map_archive_helpers import (
@@ -627,16 +627,11 @@ class TestCallingIt:
         )
         assert result.structured_content["archive"] == str(maps[meant])
 
-    @pytest.mark.asyncio
-    async def test_a_name_with_an_accent(self, tmp_path: Path) -> None:
+    def test_a_name_with_an_accent(self) -> None:
         """A Mac may write one as a character of its own, a person does not."""
-        zim = _town(tmp_path, unicodedata.normalize("NFD", "maps_curaçao"))
-        _town(tmp_path, "maps_aruba")
+        zim = "/maps/" + unicodedata.normalize("NFD", "maps_curaçao.zim")
         name = unicodedata.normalize("NFC", "Curaçao")
-        result = await _call(
-            _server(tmp_path), "zim_map", query="West", zim_file_path=name
-        )
-        assert Path(result.structured_content["archive"]).samefile(zim)
+        assert _meant(name, ["/maps/maps_aruba.zim", zim]) == [zim]
 
     @pytest.mark.asyncio
     async def test_a_path_needs_no_look_at_the_others(
@@ -675,6 +670,9 @@ class TestCallingIt:
         for name in ("mal", "Atlantis", "_", "peru 2031"):
             assert "did not match any loaded archive" in await told(name)
         assert "is not a map" in await told("wiki.zim")
+        # A path is that file or nothing, not a map with a like name.
+        for path in ("/peru", "peru/2026", "\\peru"):
+            assert "peru_2026" not in await told(path)
 
     @pytest.mark.asyncio
     async def test_the_only_map_among_other_archives(self, tmp_path: Path) -> None:

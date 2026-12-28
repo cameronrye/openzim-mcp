@@ -166,7 +166,7 @@ def _listed(maps: list[str]) -> str:
 
 def _is_short(name: str) -> bool:
     """Whether this is less than a file name, such as ``malta``."""
-    return not re.search(r"[/\\]|\.zim\s*$", name, re.IGNORECASE)
+    return not name.endswith(".zim") and "/" not in name and "\\" not in name
 
 
 def _meant(name: str, maps: list[str]) -> list[str]:
