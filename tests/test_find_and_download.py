@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import io
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,8 +44,9 @@ class Kiwix:
         self.entries: List[str] = [_entry("devdocs_en_bash")]
         self.total: Optional[int] = None
         self.sha256: Optional[str] = hashlib.sha256(_BYTES).hexdigest()
-        self.replies: List[Union[int, str, Exception]] = []
+        self.replies: List[Union[int, Exception, Callable[..., httpx2.Response]]] = []
         self.mirror = "https://mirror.example.org/x.zim"
+        self.checksum_at = ""
         self.asked: List[httpx2.Request] = []
         self.ranges: List[Optional[str]] = []
 
@@ -51,6 +55,8 @@ class Kiwix:
         if request.url.path.endswith("/entries"):
             return self._catalogue(request)
         if request.url.path.endswith(".sha256"):
+            if self.checksum_at and request.url.host != "mirror.example.org":
+                return httpx2.Response(302, headers={"location": self.checksum_at})
             said = f"{self.sha256}  x.zim\n"
             return httpx2.Response(200 if self.sha256 else 404, text=said)
         if request.url.host != "mirror.example.org":
@@ -59,11 +65,12 @@ class Kiwix:
         reply = self.replies.pop(0) if self.replies else "all"
         if isinstance(reply, Exception):
             raise reply
+        if callable(reply):
+            begin = int(re.findall(r"\d+", self.ranges[-1] or "0")[0])
+            return reply(begin)
         if isinstance(reply, int) and 400 <= reply < 600:
             return httpx2.Response(reply)
         begin = int(re.findall(r"\d+", self.ranges[-1] or "0")[0])
-        if reply == "whole":
-            return httpx2.Response(200, content=iter([_BYTES]))
         if begin >= len(_BYTES):
             return httpx2.Response(416)
         rest = _BYTES[begin:]
@@ -94,6 +101,56 @@ class Kiwix:
 def _cut(rest: bytes, after: int) -> Any:
     yield rest[:after]
     raise httpx2.ReadError("connection reset")
+
+
+def _reply(
+    status: int, content: bytes, *, breaks: bool = False, **headers: str
+) -> httpx2.Response:
+    named = {key.replace("_", "-"): value for key, value in headers.items()}
+    body = _cut(content, len(content)) if breaks else iter([content])
+    return httpx2.Response(status, content=body, headers=named)
+
+
+_SIZE = len(_BYTES)
+# What mirrors, and what stands between, answer to "go on from 5000".
+_ODD = {
+    "a page to sign in": lambda begin: _reply(
+        200, b"<html>Sign in", content_type="text/html", content_length="13"
+    ),
+    "a page of no length": lambda begin: _reply(
+        200, b"<html>" * 2000, content_type="text/html; charset=utf-8"
+    ),
+    "another file": lambda begin: _reply(200, b"x" * 99, content_length="99"),
+    "nothing": lambda begin: _reply(204, b""),
+    "a piece of it": lambda begin: _reply(
+        206,
+        _BYTES[begin : begin + 100],
+        content_range=f"bytes {begin}-{begin + 99}/{_SIZE}",
+    ),
+    "an early end": lambda begin: _reply(
+        206, _BYTES[begin:][:100], content_range=f"bytes {begin}-{_SIZE - 1}/{_SIZE}"
+    ),
+    "all from the start": lambda begin: _reply(200, _BYTES),
+    "all, bit by bit": lambda begin: httpx2.Response(
+        200, content=(_BYTES[n : n + 700] for n in range(0, _SIZE, 700))
+    ),
+    "packed": lambda begin: _reply(200, b"x" * 99, content_encoding="gzip"),
+    "an error that looks right": lambda begin: _reply(
+        500, b"x" * 99, content_range=f"bytes {begin}-{_SIZE - 1}/{_SIZE}"
+    ),
+    "all, marked as a piece": lambda begin: _reply(
+        206, _BYTES, content_range=f"bytes 0-{_SIZE - 1}/{_SIZE}"
+    ),
+    "all, and then it breaks": lambda begin: _reply(200, _BYTES[:3000], breaks=True),
+    "a later piece": lambda begin: _reply(
+        206, _BYTES[7000:], content_range=f"bytes 7000-{_SIZE - 1}/{_SIZE}"
+    ),
+    "a piece of what": lambda begin: _reply(206, _BYTES[7000:]),
+    "a piece of another file": lambda begin: _reply(
+        206, b"x" * 100, content_range=f"bytes {begin}-{begin + 99}/{begin + 100}"
+    ),
+    "a shorter file": lambda begin: _reply(416, b""),
+}
 
 
 @pytest.fixture
@@ -347,6 +404,7 @@ class TestDownload:
         assert code == 1
         assert "no route" in err
         assert "same command" in err
+        assert "trying again" in err.lower()
         assert len(kiwix.ranges) < 10
         # What came is kept, under a name the server does not take for an archive.
         assert [p.name for p in tmp_path.iterdir()] == [f"{_FILE}.part"]
@@ -355,12 +413,108 @@ class TestDownload:
         assert (tmp_path / _FILE).read_bytes() == _BYTES
         assert kiwix.ranges[-1] == "bytes=5000-"
 
-    def test_a_mirror_that_cannot_go_on(
+    @pytest.mark.parametrize("odd", _ODD)
+    @pytest.mark.parametrize("have", [0, 5000])
+    def test_an_odd_answer_costs_nothing(
+        self, kiwix: Kiwix, run: Run, tmp_path: Path, odd: str, have: int
+    ) -> None:
+        part = tmp_path / f"{_FILE}.part"
+        if have:
+            part.write_bytes(_BYTES[:have])
+        kiwix.replies = [_ODD[odd]]
+        code, _, err = run(download_main, "devdocs_en_bash", "--to", str(tmp_path))
+        assert code == 0, err
+        assert (tmp_path / _FILE).read_bytes() == _BYTES
+        assert [p.name for p in tmp_path.iterdir()] == [_FILE]
+
+    @pytest.mark.parametrize(
+        "odd", ["a page to sign in", "another file", "nothing", "a shorter file"]
+    )
+    def test_odd_answers_without_end(
+        self, kiwix: Kiwix, run: Run, tmp_path: Path, odd: str
+    ) -> None:
+        part = tmp_path / f"{_FILE}.part"
+        part.write_bytes(_BYTES[:5000])
+        kiwix.replies = [_ODD[odd]] * 50
+        code, _, err = run(download_main, "devdocs_en_bash", "--to", str(tmp_path))
+        assert code == 1
+        assert "checksum" not in err
+        assert "same command" in err
+        assert part.read_bytes() == _BYTES[:5000]
+        assert len(kiwix.ranges) < 10
+
+    def test_a_mirror_that_sends_too_much(
         self, kiwix: Kiwix, run: Run, tmp_path: Path
     ) -> None:
-        kiwix.replies = [5000, "whole"]
+        sent = []
+
+        def endless(begin: int) -> httpx2.Response:
+            def body() -> Any:
+                yield _BYTES + b"x"
+                # Not really without end, or a mistake would fill the disk.
+                for _ in range(100):
+                    sent.append(1)
+                    yield b"x" * 1000
+
+            return httpx2.Response(200, content=body())
+
+        kiwix.replies = [endless]
+        assert run(download_main, "devdocs_en_bash", "--to", str(tmp_path))[0] == 0
+        assert len(sent) < 3
+        assert (tmp_path / _FILE).read_bytes() == _BYTES
+
+    def test_more_than_there_should_be(
+        self, kiwix: Kiwix, run: Run, tmp_path: Path
+    ) -> None:
+        (tmp_path / f"{_FILE}.part").write_bytes(_BYTES + b"x")
         assert run(download_main, "devdocs_en_bash", "--to", str(tmp_path))[0] == 0
         assert (tmp_path / _FILE).read_bytes() == _BYTES
+
+    def test_twice_at_the_same_time(
+        self, kiwix: Kiwix, run: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        second: List["tuple[int, str, str]"] = []
+
+        def meanwhile(begin: int) -> httpx2.Response:
+            kiwix.replies = []
+            second.append(run(download_main, "devdocs_en_bash", "--to", str(tmp_path)))
+            return _reply(200, _BYTES)
+
+        kiwix.replies = [meanwhile]
+        code = run(download_main, "devdocs_en_bash", "--to", str(tmp_path))[0]
+        assert second[0][0] == 1
+        assert "already being downloaded" in second[0][2]
+        assert code == 0
+        assert (tmp_path / _FILE).read_bytes() == _BYTES
+
+    def test_somebody_else_was_faster(
+        self, kiwix: Kiwix, run: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def take(file: Any) -> None:
+            (tmp_path / _FILE).write_bytes(_BYTES)
+
+        monkeypatch.setattr(catalog, "_take", take)
+        assert run(download_main, "devdocs_en_bash", "--to", str(tmp_path))[0] == 0
+        assert not kiwix.ranges
+        assert [p.name for p in tmp_path.iterdir()] == [_FILE]
+
+    def test_a_folder_that_has_no_locks(
+        self, kiwix: Kiwix, run: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def unable(*_: Any) -> None:
+            raise OSError(45, "Operation not supported")
+
+        monkeypatch.setattr(catalog, "_take", unable)
+        assert run(download_main, "devdocs_en_bash", "--to", str(tmp_path))[0] == 0
+
+    def test_a_checksum_from_somewhere_else(
+        self, kiwix: Kiwix, run: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        kiwix.checksum_at = "https://mirror.example.org/x.sha256"
+        code, _, err = run(download_main, "devdocs_en_bash", "--to", str(tmp_path))
+        assert code == 1
+        assert "checksum" in err
+        assert not kiwix.ranges
 
     def test_stopped_just_before_the_end(
         self, kiwix: Kiwix, run: Run, tmp_path: Path
@@ -469,6 +623,28 @@ class TestDownload:
         assert code == 1
         assert err.startswith("error: ")
 
+    def test_a_folder_with_a_space(
+        self, kiwix: Kiwix, run: Run, tmp_path: Path
+    ) -> None:
+        folder = tmp_path / "my zims"
+        out = run(download_main, "devdocs_en_bash", "--to", str(folder))[1]
+        assert f'openzim-mcp "{folder}"' in out
+
+    @pytest.mark.parametrize("name", ["", ".zim", "_2026-10"])
+    def test_no_name_at_all(
+        self, kiwix: Kiwix, run: Run, tmp_path: Path, name: str
+    ) -> None:
+        code, _, err = run(download_main, name, "--to", str(tmp_path))
+        assert code == 1
+        assert "no archive called" in err
+        assert not kiwix.asked
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows takes any name for a home")
+    def test_the_home_of_nobody(self, kiwix: Kiwix, run: Run) -> None:
+        code, _, err = run(download_main, "devdocs_en_bash", "--to", "~no such user/x")
+        assert code == 1
+        assert err.startswith("error: ")
+
     def test_stopping_it(
         self, kiwix: Kiwix, run: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -510,6 +686,73 @@ class TestDownload:
         assert said.count("%") == lines
         assert said.count("\r") == (lines - 1 if live else 0)
         assert said.endswith("\n")
+
+
+class TestAnyTerminal:
+    def test_one_that_cannot_show_the_letters(
+        self, kiwix: Kiwix, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        kiwix.entries = [_entry("a_ru", title="Собаки", summary="犬")]
+        shown = io.BytesIO()
+        narrow = io.TextIOWrapper(shown, encoding="cp1252")
+        monkeypatch.setattr(sys, "stdout", narrow)
+        assert find_main(["a"]) == 0
+        narrow.flush()
+        assert b"a_ru" in shown.getvalue()
+
+    def test_nobody_listens_any_more(self) -> None:
+        # As in `openzim-mcp find | head`, with a real pipe that is closed.
+        code = (
+            "import sys; from openzim_mcp import catalog; "
+            "from openzim_mcp.cli.library import find_main; "
+            "catalog.search = lambda *a, **k: ([], 0); "
+            "sys.stdin.read(); sys.exit(find_main(['x']))"
+        )
+        with subprocess.Popen(
+            [sys.executable, "-c", code],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ) as process:
+            assert process.stdin and process.stdout and process.stderr
+            process.stdout.close()
+            process.stdin.close()
+            said = process.stderr.read()
+        assert process.returncode == 1
+        assert said == b""
+
+    def test_stopping_a_search(
+        self, kiwix: Kiwix, run: Run, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def stop(*_: Any, **__: Any) -> None:
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(catalog, "search", stop)
+        assert run(find_main, "bash")[0] == 130
+
+    @pytest.mark.parametrize(
+        ("variable", "value"),
+        [
+            ("ALL_PROXY", "socks5://localhost:1"),
+            ("ALL_PROXY", "nonsense://[/"),
+            ("SSL_CERT_FILE", "/no/such/file.pem"),
+        ],
+    )
+    @pytest.mark.parametrize("command", [find_main, download_main])
+    def test_settings_that_do_not_work(
+        self,
+        run: Run,
+        monkeypatch: pytest.MonkeyPatch,
+        variable: str,
+        value: str,
+        command: Callable[[List[str]], int],
+    ) -> None:
+        # The real connection. None of these gets as far as the network.
+        monkeypatch.setenv(variable, value)
+        code, _, err = run(command, "bash")
+        assert code == 1
+        assert err.startswith("error: ")
+        assert "Traceback" not in err
 
 
 @pytest.mark.parametrize("command", ["find", "download"])

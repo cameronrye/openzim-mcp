@@ -80,10 +80,14 @@ openzim-mcp download devdocs_en_python --to ~/zim-files
 | `--quiet` | off | Do not show the progress |
 
 - **It can be stopped.** Press Ctrl+C, and the same command goes on from there
-  later. A lost connection is taken up again by itself.
+  later. A lost connection is taken up again by itself. What has come so far
+  stays, also when a mirror, or the sign-in page of a hotel, answers with
+  something else.
 - **It is checked.** The file comes from a mirror, the SHA-256 checksum from
   Kiwix. One that does not match is thrown away. Until then the file ends in
   `.part`, so a running server never reads half an archive.
+- **It runs once.** The same archive in the same folder, started twice, is only
+  downloaded by the first.
 - **It does not delete anything of yours.** An older edition stays, and the
   command tells you where it is.
 - It does not start when the disk has too little room. The largest archives are

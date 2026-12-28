@@ -10,17 +10,32 @@ import hashlib
 import os
 import re
 import shutil
+import sys
 import time
 
 # The catalogue comes over https from one host, and expat bounds what an
 # entity may grow to.
 import xml.etree.ElementTree as ET  # nosec B405
 from pathlib import Path
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import (
+    BinaryIO,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 
 import httpx2
 
 from openzim_mcp import __version__
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
 _CATALOG = "https://opds.library.kiwix.org/catalog/v2/entries"
 _ATOM = "{http://www.w3.org/2005/Atom}"
@@ -29,8 +44,9 @@ _FILE = re.compile(r"[A-Za-z0-9][\w.\-]*\.zim", re.ASCII)
 _EDITION = re.compile(r"_\d{4}-\d{2}[a-z]?$", re.ASCII)
 _SHA256 = re.compile(r"[0-9a-f]{64}(?=\s|$)", re.ASCII)
 
-_NOTHING_AFTER_THAT = 416
-_TOO_MANY_REQUESTS = 429
+_RANGE = re.compile(r"bytes (\d+)-\d+/(\d+)", re.ASCII)
+# Where the lock is on Windows, which keeps others from reading there as well.
+_FAR_BEYOND = 1 << 48
 # How often to try again when nothing at all came the last time.
 _TRIES = 6
 
@@ -57,19 +73,23 @@ class Offer(NamedTuple):
 
 
 class _TryAgain(Exception):
-    """The server could not be asked just now."""
+    """The answer was not the file. The next one may be, from another mirror."""
 
 
 def connect(transport: Optional[httpx2.BaseTransport] = None) -> httpx2.Client:
     """A connection for the functions below."""
-    return httpx2.Client(
-        transport=transport,
-        headers={"User-Agent": f"openzim-mcp/{__version__}"},
-        timeout=30,
-        # Every file is served by a mirror near the person who asks.
-        follow_redirects=True,
-        event_hooks={"request": [_only_https]},
-    )
+    try:
+        return httpx2.Client(
+            transport=transport,
+            headers={"User-Agent": f"openzim-mcp/{__version__}"},
+            timeout=30,
+            # Every file is served by a mirror near the person who asks.
+            follow_redirects=True,
+            event_hooks={"request": [_only_https]},
+        )
+    except (ImportError, OSError, ValueError, httpx2.InvalidURL) as e:
+        # A proxy or a certificate file, named by an environment variable.
+        raise CatalogError(f"the network settings do not work: {e}") from e
 
 
 def _only_https(request: httpx2.Request) -> None:
@@ -95,6 +115,8 @@ def offers_named(client: httpx2.Client, name: str) -> List[Offer]:
     A name can end in the kind of archive, as in ``wikipedia_en_all_maxi``. The
     catalogue keeps that apart.
     """
+    if not name:
+        return []
     offers, _ = _entries(client, 50, name=name)
     if not offers and "_" in name:
         offers, _ = _entries(client, 50, name=name.rpartition("_")[0])
@@ -156,12 +178,14 @@ def fetch(
     offer: Offer,
     folder: Path,
     tell: Callable[[int], None],
+    note: Callable[[str], None],
 ) -> Path:
     """Download ``offer`` into ``folder`` and return the file.
 
     What has come so far is kept beside it under a name of its own, so a server
     that reads the folder never sees half a file, and the next try goes on from
-    there. ``tell`` is given the number of bytes there are.
+    there. ``tell`` is given the number of bytes there are, ``note`` what there is
+    to know in between.
     """
     target = folder / offer.file
     part = folder / f"{offer.file}.part"
@@ -174,9 +198,23 @@ def fetch(
             f"{offer.file} needs another {missing:,} bytes, and {folder} has "
             f"{free:,} free"
         )
-    _receive(client, offer, part, tell)
-    with part.open("rb") as file:
-        actual = hashlib.file_digest(file, "sha256").hexdigest()
+    came = -1
+    try:
+        with part.open("a+b") as file:
+            if not _is_ours(file):
+                raise CatalogError(f"{offer.file} is already being downloaded")
+            try:
+                if target.exists():
+                    # It was, until just now.
+                    return target
+                _receive(client, offer, file, tell, note)
+                file.seek(0)
+                actual = hashlib.file_digest(file, "sha256").hexdigest()
+            finally:
+                came = file.seek(0, os.SEEK_END)
+    finally:
+        if not came:
+            part.unlink(missing_ok=True)
     if actual != expected:
         part.unlink()
         raise CatalogError(
@@ -187,10 +225,34 @@ def fetch(
     return target
 
 
+def _is_ours(file: BinaryIO) -> bool:
+    """Whether nobody else writes to ``file``, now and until it is closed."""
+    try:
+        _take(file)
+    except (BlockingIOError, PermissionError):
+        return False
+    except OSError:
+        # Some network folders have no locks.
+        return True
+    return True
+
+
+if sys.platform == "win32":
+
+    def _take(file: BinaryIO) -> None:
+        file.seek(_FAR_BEYOND)
+        msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+
+else:
+
+    def _take(file: BinaryIO) -> None:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def _checksum(client: httpx2.Client, offer: Offer) -> str:
     """The checksum from Kiwix itself. The file comes from a mirror."""
     try:
-        reply = client.get(f"{offer.url}.sha256")
+        reply = client.get(f"{offer.url}.sha256", follow_redirects=False)
         reply.raise_for_status()
     except httpx2.HTTPError as e:
         raise CatalogError(f"could not get the checksum of {offer.file}: {e}") from e
@@ -205,52 +267,77 @@ def _size(path: Path) -> int:
 
 
 def _receive(
-    client: httpx2.Client, offer: Offer, part: Path, tell: Callable[[int], None]
-) -> None:
-    """Fill ``part``, going on from what it has as often as that helps."""
-    failed = 0
-    while True:
-        before = _size(part)
-        try:
-            _receive_once(client, offer, part, before, tell)
-            return
-        except (httpx2.TransportError, _TryAgain) as e:
-            failed = 0 if _size(part) > before else failed + 1
-            if failed == _TRIES:
-                raise CatalogError(
-                    f"lost the connection: {e}. Give the same command to go on from "
-                    "here"
-                ) from e
-            time.sleep(2**failed)
-        except httpx2.HTTPError as e:
-            raise CatalogError(f"could not download {offer.file}: {e}") from e
-
-
-def _receive_once(
     client: httpx2.Client,
     offer: Offer,
-    part: Path,
-    begin: int,
+    file: BinaryIO,
     tell: Callable[[int], None],
+    note: Callable[[str], None],
 ) -> None:
+    """Fill ``file``, going on from what it has as often as that helps."""
+    failed = 0
+    have = file.seek(0, os.SEEK_END)
+    if have > offer.size:
+        # Of another file that had this name.
+        have = file.truncate(0)
+    while have < offer.size:
+        before, problem = have, ""
+        try:
+            for chunk in _rest_of(client, offer, have):
+                have += file.write(chunk)
+                tell(have)
+        except (httpx2.TransportError, _TryAgain) as e:
+            problem = str(e) or type(e).__name__
+        except httpx2.HTTPError as e:
+            raise CatalogError(f"could not download {offer.file}: {e}") from e
+        failed = 0 if have > before else failed + 1
+        if failed == _TRIES:
+            raise CatalogError(
+                f"could not go on: {problem or 'nothing came'}. Give the same command "
+                "to try again from here"
+            )
+        if have < offer.size and (failed or problem):
+            wait = 2**failed
+            note(f"{problem or 'nothing came'}. Trying again in {wait} s")
+            time.sleep(wait)
+
+
+def _rest_of(client: httpx2.Client, offer: Offer, begin: int) -> Iterator[bytes]:
+    """What the file has after its first ``begin`` bytes, and nothing after that."""
     # Packed, the bytes would not be those that a range counts.
-    headers: Dict[str, Any] = {"Accept-Encoding": "identity"}
+    headers: Dict[str, str] = {"Accept-Encoding": "identity"}
     if begin:
         headers["Range"] = f"bytes={begin}-"
+    left = offer.size - begin
     with client.stream("GET", offer.url, headers=headers) as reply:
-        status = reply.status_code
-        if begin and status == _NOTHING_AFTER_THAT:
-            # There is nothing after what is there. The checksum tells if it is all.
-            return
-        if status >= 500 or status == _TOO_MANY_REQUESTS:
-            raise _TryAgain(f"{reply.url.host} answered {status}")
-        if not reply.is_success:
-            raise CatalogError(f"{reply.url.host} answered {status} for {offer.file}")
-        goes_on = status == httpx2.codes.PARTIAL_CONTENT
-        have = begin if goes_on else 0
-        with part.open("ab" if goes_on else "wb") as file:
-            # As it comes: of a larger piece, the part before a break is lost.
-            for chunk in reply.iter_raw():
-                file.write(chunk)
-                have += len(chunk)
-                tell(have)
+        skip = begin - _first_byte(reply, offer, begin)
+        # As it comes: of a larger piece, the part before a break is lost.
+        for chunk in reply.iter_raw():
+            wanted = chunk[skip:][:left]
+            skip = max(skip - len(chunk), 0)
+            left -= len(wanted)
+            if wanted:
+                yield wanted
+            if not left:
+                return
+
+
+def _first_byte(reply: httpx2.Response, offer: Offer, begin: int) -> int:
+    """Where in the file ``reply`` begins, once it is sure that it is the file."""
+    status, host = reply.status_code, reply.url.host
+    if status in (401, 403, 404, 410):
+        raise CatalogError(f"{host} answered {status} for {offer.file}")
+    if status == 200:
+        first, size = "0", reply.headers.get("content-length", str(offer.size))
+    else:
+        found = _RANGE.match(reply.headers.get("content-range", ""))
+        if status != 206 or not found:
+            raise _TryAgain(f"{host} answered {status}")
+        first, size = found[1], found[2]
+    if (
+        int(first) > begin
+        or size != str(offer.size)
+        or reply.headers.get("content-type", "").startswith("text/")
+        or reply.headers.get("content-encoding", "identity") != "identity"
+    ):
+        raise _TryAgain(f"{host} sent something else")
+    return int(first)

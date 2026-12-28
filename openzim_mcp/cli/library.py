@@ -6,6 +6,8 @@ These are for the person who runs the server. No tool can call them.
 from __future__ import annotations
 
 import argparse
+import io
+import os
 import sys
 import time
 from pathlib import Path
@@ -40,6 +42,29 @@ def _language(text: str) -> str:
     return three_letters(code)
 
 
+def _run(command: Callable[[], int]) -> int:
+    """Run ``command``, and turn what can go wrong into a line and an exit code."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            # Titles are in every language, and a pipe on Windows is not.
+            stream.reconfigure(errors="replace")
+    try:
+        code = command()
+        sys.stdout.flush()
+        return code
+    except BrokenPipeError:
+        # As in `openzim-mcp find | head`. Python would complain when it ends.
+        if isinstance(sys.stdout, io.TextIOWrapper):
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 1
+    except CatalogError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        return 130
+
+
 def find_main(argv: Optional[List[str]] = None) -> int:
     """List what the catalogue has. Returns the exit code."""
     parser = argparse.ArgumentParser(
@@ -56,18 +81,18 @@ def find_main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     if not (args.words or args.language or args.category):
         parser.error("say what to look for, such as: openzim-mcp find medicine")
-    try:
-        with catalog.connect() as client:
-            offers, total = catalog.search(
-                client,
-                " ".join(args.words),
-                language=args.language or "",
-                category=args.category,
-                most=max(args.limit, 1),
-            )
-    except CatalogError as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 1
+    return _run(lambda: _find(args))
+
+
+def _find(args: argparse.Namespace) -> int:
+    with catalog.connect() as client:
+        offers, total = catalog.search(
+            client,
+            " ".join(args.words),
+            language=args.language or "",
+            category=args.category,
+            most=max(args.limit, 1),
+        )
     if not offers:
         print("Nothing in the catalogue has all of this. Try fewer words, or others.")
         return 0
@@ -104,7 +129,14 @@ def download_main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument("--quiet", action="store_true", help="do not show progress")
     args = parser.parse_args(argv)
-    folder = args.to.expanduser()
+    return _run(lambda: _download_all(args))
+
+
+def _download_all(args: argparse.Namespace) -> int:
+    try:
+        folder = args.to.expanduser()
+    except RuntimeError as e:
+        raise CatalogError(f"{args.to}: {e}") from e
     failed = False
     try:
         with catalog.connect() as client:
@@ -119,7 +151,8 @@ def download_main(argv: Optional[List[str]] = None) -> int:
         return 130
     if failed:
         return 1
-    print(f"To use it: openzim-mcp {folder}")
+    shown = f'"{folder}"' if " " in str(folder) else folder
+    print(f"To use it: openzim-mcp {shown}")
     return 0
 
 
@@ -137,7 +170,8 @@ def _download(
         print(f"{target} is there already.")
         return
     print(f"{offer.file}, {_size(offer.size)}", flush=True)
-    catalog.fetch(client, offer, folder, _teller(offer.size, quiet))
+    note: Callable[[str], None] = lambda text: print(text, file=sys.stderr, flush=True)
+    catalog.fetch(client, offer, folder, _teller(offer.size, quiet), note)
     print(f"The checksum matches. Saved {target}")
     for other in sorted(folder.glob("*.zim")):
         if other != target and catalog.without_edition(other.name) == offer.name:
