@@ -94,9 +94,16 @@ _IMAGE_NAME = (
 # start of the request, or after someone who is to do it ("I want to find").
 # Anywhere else they belong to the subject. Taken for the command there, "binary
 # search tree" looked for "tree" and "Man's Search for Meaning" for "meaning".
+# People say a lot before the verb, though: "- ", "2) ", "hey Siri", "Claude, ".
+_BEFORE_A_REQUEST = (
+    "please kindly ok okay hey hi hello thanks now then and so just also go first "
+    "next can could would will who anyone someone somebody you u we i need want "
+    "like to help me us quick quickly let's lets"
+)
 _SEARCH_LEAD = (
-    r"(?:^\s*(?:(?:please|kindly|ok|okay|hey|now|then|and|so|just|also|go)\b[\s,]*)*"
-    r"(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?"
+    r"(?:^\W*(?:\d+[.)]\s*)?(?:(?:hey|hi|hello|ok|okay)\s+\w+[\s,]+)?"
+    r"(?:\w+\s*[,:]\s*)?"
+    rf"(?:(?:{'|'.join(_BEFORE_A_REQUEST.split())})\b[\s,]*)*"
     r"|\b(?:to|you|me|i|we|us|please|then|just|also|go|should|let'?s)\s+)"
 )
 # What makes "search" the first half of a name, even at the start.
@@ -105,9 +112,14 @@ _SEARCH_NAMES = (
     r"|optimi[sz]ation|part(?:y|ies)|syntax|trees?|warrants?)\b)"
 )
 _SEARCH_VERB = (
-    rf"(?:{_SEARCH_LEAD}(?:search|find|look|query)\b{_SEARCH_NAMES}"
-    r"|\b(?:do|run|perform|make|start)\s+an?\s+(?:\w+\s+){0,3}search(?=\s+for\b))"
+    rf"(?:{_SEARCH_LEAD}(?:search|find|query|look(?=\s+for\b))\b{_SEARCH_NAMES}"
+    r"|\b(?:do|run|perform|make|start)\s+an?\s+(?:\w+\s+){0,3}search"
+    r"(?:(?=\s+for\b)|\s+(?:on|about)(?=\s)))"
 )
+# And what may stand between it and what to look for: "search for: cats".
+_AFTER_SEARCH = r"(?:\s+for\b)?(?:\s*:\s*|\s+)"
+# "Look up" asks for the page itself, not for a list of results.
+_LOOK_UP = r"look\s+(?:up|into)\b(?=\s+\S)"
 
 # What may stand between a verb and what it is about: "list all the archives".
 _ALL_THE = r"(?:(?:me|all|of|the|my|your|any|available|loaded)\s+)*"
@@ -619,7 +631,7 @@ def _extract_search(query: str, params: Dict[str, Any]) -> None:
     # a NOUN mid-sentence, and an unanchored strip silently discarded the
     # terms before it (``SQL query optimization`` -> ``optimization``).
     quoted = safe_regex_search(
-        rf"{_SEARCH_VERB}\s+(?:for\s+)?" rf"{_QUOTE_OPEN}({_QUOTE_NOT}+){_QUOTE_OPEN}",
+        rf"{_SEARCH_VERB}{_AFTER_SEARCH}" rf"{_QUOTE_OPEN}({_QUOTE_NOT}+){_QUOTE_OPEN}",
         query,
         re.IGNORECASE,
     )
@@ -638,7 +650,7 @@ def _extract_search(query: str, params: Dict[str, Any]) -> None:
     # merely begins and ends with a quote char (``search for "Berlin" or
     # "Paris"`` -> ``berlin" or "paris``).
     search_match = safe_regex_search(
-        rf"{_SEARCH_VERB}\s+(?:for\s+)?(\S[\s\S]*)",
+        rf"{_SEARCH_VERB}{_AFTER_SEARCH}(\S[\s\S]*)",
         query,
         re.IGNORECASE,
     )
@@ -818,6 +830,7 @@ def _extract_tell_me_about(query: str, params: Dict[str, Any]) -> None:
         r"what\s+(?:is|are|was|were)\b|"
         r"describe\b|"
         r"explain\b|"
+        rf"{_LOOK_UP}|"
         r"(?:(?:find|get|give|show|fetch|look\s+for)\s+"
         r"(?:(?:me|us|all|the|some|any|more)\s+)*)?"
         r"info(?:rmation)?\s+(?:about|on)\b"
@@ -1268,7 +1281,8 @@ class IntentParser:
         # is a modifier (``file format``, ``file size``) — ``what file
         # format do climate models use`` answered with the ZIM file list.
         (
-            r"\b(list|show|what|available|get)\s+(files|zim|archives?)\b",
+            r"\b(?:(?:list|show|available|get)\s+(?:files|zim|archives?)"
+            r"|what\s+(?:zim|archives?))\b",
             "list_files",
             0.95,
             10,
@@ -1278,7 +1292,8 @@ class IntentParser:
         (
             rf"\b(?:list|show|what|which|get)\s+{_ALL_THE}"
             r"(?:\.?zim\s+)?(?:files|zims|archives)\s*"
-            r"(?:$|[?.!]|(?:are|do|you|there|here|loaded|available|installed)\b)",
+            r"(?:$|[?.!]|(?:are\s+)?(?:there|here|loaded|available|installed)\b"
+            r"|(?:(?:do|can)\s+)?(?:you|we|i)\s+(?:have|search|ask|use|read|see)\b)",
             "list_files",
             0.95,
             10,
@@ -1528,6 +1543,13 @@ class IntentParser:
         ),
         # Search - general fallback
         (_SEARCH_VERB, "search", 0.7, 3),
+        (
+            r"^\s*(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?"
+            + _LOOK_UP,
+            "tell_me_about",
+            0.85,
+            7,
+        ),
         # Topic ask — explicit interrogative or "tell me about" phrasing.
         # Routes to the ``tell_me_about`` handler which runs a search and,
         # when the top result is a strong title match, also fetches the
