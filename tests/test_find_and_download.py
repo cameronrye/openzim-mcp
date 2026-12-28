@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import os
@@ -720,6 +721,30 @@ class TestAnyTerminal:
             said = process.stderr.read()
         assert process.returncode == 1
         assert said == b""
+
+    @pytest.mark.parametrize("number", [errno.EPIPE, errno.EINVAL])
+    def test_nor_on_windows(
+        self, kiwix: Kiwix, monkeypatch: pytest.MonkeyPatch, number: int
+    ) -> None:
+        """Which calls it an invalid argument."""
+
+        class Closed(io.StringIO):
+            def flush(self) -> None:
+                raise OSError(number, "closed")
+
+        monkeypatch.setattr(sys, "stdout", Closed())
+        assert find_main(["a"]) == 1
+
+    def test_a_full_disk_is_not_a_closed_pipe(
+        self, kiwix: Kiwix, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class Full(io.StringIO):
+            def flush(self) -> None:
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(sys, "stdout", Full())
+        with pytest.raises(OSError, match="No space"):
+            find_main(["a"])
 
     def test_stopping_a_search(
         self, kiwix: Kiwix, run: Run, monkeypatch: pytest.MonkeyPatch

@@ -6,6 +6,7 @@ These are for the person who runs the server. No tool can call them.
 from __future__ import annotations
 
 import argparse
+import errno
 import io
 import os
 import sys
@@ -42,6 +43,10 @@ def _language(text: str) -> str:
     return three_letters(code)
 
 
+# Windows calls it an invalid argument.
+_PIPE_IS_CLOSED = (errno.EPIPE, errno.EINVAL)
+
+
 def _run(command: Callable[[], int]) -> int:
     """Run ``command``, and turn what can go wrong into a line and an exit code."""
     for stream in (sys.stdout, sys.stderr):
@@ -52,7 +57,9 @@ def _run(command: Callable[[], int]) -> int:
         code = command()
         sys.stdout.flush()
         return code
-    except BrokenPipeError:
+    except OSError as e:
+        if e.errno not in _PIPE_IS_CLOSED:
+            raise
         # As in `openzim-mcp find | head`. Python would complain when it ends.
         if isinstance(sys.stdout, io.TextIOWrapper):
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
