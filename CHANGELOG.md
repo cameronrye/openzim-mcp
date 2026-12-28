@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.4](https://github.com/cameronrye/openzim-mcp/compare/v3.5.3...v3.5.4) (2026-12-28)
+
+
+### Fixed
+
+* accept notifications from clients that write the missing id as null ([#517](https://github.com/cameronrye/openzim-mcp/issues/517)) ([d43bd3e](https://github.com/cameronrye/openzim-mcp/commit/d43bd3eb37622b2ff53cdea330ee6243bc274bc8))
+* let the server exit on Python 3.14 when an archive read is stuck ([#519](https://github.com/cameronrye/openzim-mcp/issues/519)) ([cac6c3d](https://github.com/cameronrye/openzim-mcp/commit/cac6c3d6b932cfcb89dd41241f8572b4a96ff4ab))
+
 ## [3.5.3](https://github.com/cameronrye/openzim-mcp/compare/v3.5.2...v3.5.3) (2026-12-26)
 
 
