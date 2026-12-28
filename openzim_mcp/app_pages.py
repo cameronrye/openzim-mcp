@@ -34,6 +34,8 @@ logger = logging.getLogger(__name__)
 # The largest record worth parsing for one page. TED's list of all 7,474 talks
 # is about 1 MB.
 _MAX_RECORD_BYTES = 8_000_000
+# What one page may have read in subtitles. An hour of speech is about 100 KB.
+_MOST_SUBTITLES = 8_000_000
 # Redirect pages are a few hundred bytes, plus a summary for a book.
 _MAX_SHELL_BYTES = 65_536
 _MOST_LISTED = 100
@@ -46,32 +48,31 @@ _ROUTE = re.compile(
 _DURATION = re.compile(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?")
 _COVER = re.compile(r"(\d+)_cover")
 
-# Archives give three-letter language codes, subtitles two-letter ones.
+# Archives give three-letter language codes, subtitles two-letter ones. This is
+# every language that has both: ISO 639-3, then ISO 639-1.
 _TWO_LETTERS = {
-    "ara": "ar",
-    "ben": "bn",
-    "deu": "de",
-    "ell": "el",
-    "eng": "en",
-    "fas": "fa",
-    "fra": "fr",
-    "heb": "he",
-    "hin": "hi",
-    "ind": "id",
-    "ita": "it",
-    "jpn": "ja",
-    "kor": "ko",
-    "nld": "nl",
-    "pol": "pl",
-    "por": "pt",
-    "ron": "ro",
-    "rus": "ru",
-    "spa": "es",
-    "swe": "sv",
-    "tur": "tr",
-    "ukr": "uk",
-    "vie": "vi",
-    "zho": "zh",
+    pair[:3]: pair[3:]
+    for pair in (
+        "aaraa abkab afraf akaak amham araar argan asmas avaav aveae "
+        "aymay azeaz bakba bambm belbe benbn bisbi bodbo bosbs brebr "
+        "bulbg catca cescs chach chece chucu chvcv corkw cosco crecr "
+        "cymcy danda deude divdv dzodz ellel engen epoeo estet euseu "
+        "eweee faofo fasfa fijfj finfi frafr fryfy fulff glagd glega "
+        "glggl glvgv grngn gujgu hatht hauha hbssh hebhe herhz hinhi "
+        "hmoho hrvhr hunhu hyehy iboig idoio iiiii ikuiu ileie inaia "
+        "indid ipkik islis itait javjv jpnja kalkl kankn kasks katka "
+        "kaukr kazkk khmkm kikki kinrw kirky komkv konkg korko kuakj "
+        "kurku laolo latla lavlv limli linln litlt ltzlb lublu luglg "
+        "mahmh malml marmr mkdmk mlgmg mltmt monmn mrimi msams myamy "
+        "nauna navnv nblnr ndend ndong nepne nldnl nnonn nobnb norno "
+        "nyany ocioc ojioj orior ormom ossos panpa plipi polpl porpt "
+        "pusps quequ rohrm ronro runrn rusru sagsg sansa sinsi slksk "
+        "slvsl smese smosm snasn sndsd somso sotst spaes sqisq srdsc "
+        "srpsr sswss sunsu swasw swesv tahty tamta tattt telte tgktg "
+        "tgltl thath tirti tonto tsntn tsots tuktk turtr twitw uigug "
+        "ukruk urdur uzbuz venve vievi volvo wlnwa wolwo xhoxh yidyi "
+        "yoryo zhaza zhozh zulzu"
+    ).split()
 }
 
 Record = Dict[str, Any]
@@ -88,7 +89,7 @@ def full_page(archive: Any, path: str, mime: str, raw: bytes) -> bytes:
         if not mime.startswith("text/html"):
             return raw
         page = _filled_in(archive, path, raw)
-        return page.encode() if page else raw
+        return page.encode("utf-8", "replace") if page else raw
     except Exception as e:
         logger.warning("could not fill in %s: %s", path, e)
         return raw
@@ -112,12 +113,12 @@ def _filled_in(archive: Any, path: str, raw: bytes) -> Optional[str]:
 # -- reading what is stored beside the page ---------------------------------
 
 
-def _read(archive: Any, path: str) -> Optional[bytes]:
+def _read(archive: Any, path: str, most: int = _MAX_RECORD_BYTES) -> Optional[bytes]:
     try:
         item = archive.get_entry_by_path(path).get_item()
     except (KeyError, RuntimeError):
         return None
-    if item.size > _MAX_RECORD_BYTES:
+    if item.size > most:
         return None
     return bytes(item.content)
 
@@ -187,13 +188,13 @@ def _listed(rows: Sequence[str], total: int) -> str:
 
 
 def _languages(archive: Any) -> List[str]:
-    """Two-letter codes of the archive's own languages, then English."""
+    """The archive's own languages, coded as subtitles are, then English."""
     try:
         raw = bytes(archive.get_metadata("Language")).decode("utf-8", "replace")
     except Exception:
         raw = ""
     codes = [code.strip() for code in raw.split(",")]
-    return [_TWO_LETTERS.get(code, code[:2]) for code in codes] + ["en"]
+    return [_TWO_LETTERS.get(code, code) for code in codes] + ["en"]
 
 
 def _by_preference(archive: Any, subtitles: Sequence[Subtitle]) -> List[Subtitle]:
@@ -207,11 +208,15 @@ def _by_preference(archive: Any, subtitles: Sequence[Subtitle]) -> List[Subtitle
     return sorted(subtitles, key=place)
 
 
-def _transcript(archive: Any, subtitles: Sequence[Subtitle]) -> Tuple[str, str]:
-    """``(language, HTML)`` for the best subtitles that can be read."""
+def _transcript(
+    archive: Any, subtitles: Sequence[Subtitle], most: int = _MOST_SUBTITLES
+) -> Tuple[str, str, int]:
+    """``(language, HTML, bytes read)`` for the best subtitles that can be read."""
     ordered = _by_preference(archive, subtitles)
+    size = 0
     for code, path in ordered:
-        raw = _read(archive, path)
+        raw = _read(archive, path, most - size)
+        size += len(raw or b"")
         said = paragraphs(raw.decode("utf-8", errors="replace")) if raw else []
         if not said:
             continue
@@ -226,8 +231,8 @@ def _transcript(archive: Any, subtitles: Sequence[Subtitle]) -> Tuple[str, str]:
             named = [f"{escape(first)} (<code>{escape(at)}</code>)"]
             named += [escape(other) for other, _ in others[1:]]
             also = f"<p>Also in {', '.join(named)}.</p>"
-        return code, f"<h2>Transcript</h2>{body}{also}"
-    return "", ""
+        return code, f"<h2>Transcript</h2>{body}{also}", size
+    return "", "", size
 
 
 def _page_with_player(archive: Any, path: str, raw: bytes) -> Optional[str]:
@@ -235,14 +240,15 @@ def _page_with_player(archive: Any, path: str, raw: bytes) -> Optional[str]:
     soup = BeautifulSoup(raw.decode("utf-8", errors="replace"), HTML_PARSER)
     players = soup.find_all(["video", "audio"], limit=_MOST_LISTED)
     videos_in = Counter(id(block) for player in players for block in player.parents)
-    spoken = ""
+    spoken, left = "", _MOST_SUBTITLES
     for player in players:
         subtitles = [
             (str(track.get("srclang") or "?"), _beside(path, str(track["src"])))
             for track in player.find_all("track", src=True)
             if track.get("kind") in {None, "subtitles", "captions"}
         ]
-        language, transcript = _transcript(archive, subtitles)
+        language, transcript, size = _transcript(archive, subtitles, left)
+        left -= size
         spoken = spoken or language
         # The end of the largest block that is about this video alone: after
         # all that is told about it, before whatever the page goes on to.
@@ -269,7 +275,8 @@ def _beside(path: str, src: str) -> str:
 def _keep_one_language(soup: BeautifulSoup, language: str) -> None:
     """Drop the other versions of a text written once per language.
 
-    TED marks them ``class="title lang-nl"``. The default is a copy of one.
+    TED marks them ``class="title lang-nl"``. The default is a copy of one, and
+    where there is none these are separate texts, such as a language lesson.
     The title that stays becomes the heading of the page.
     """
     versions: Dict[str, List[Tuple[str, Tag]]] = {}
@@ -280,7 +287,9 @@ def _keep_one_language(soup: BeautifulSoup, language: str) -> None:
         versions.setdefault(kind, []).append((code, tag))
     for kind, found in versions.items():
         codes = [code for code, _ in found]
-        keep = next((c for c in (language, "default") if c in codes), codes[0])
+        if "default" not in codes:
+            continue
+        keep = language if language in codes else "default"
         for code, tag in found:
             if code != keep:
                 tag.decompose()
@@ -333,7 +342,7 @@ def _video_page(archive: Any, path: str, root: str, video: Record) -> str:
         f"<li>{clock(int(row.get('startTime') or 0))} {escape(_str(row, 'title'))}</li>"
         for row in _rows(video, "chapterList")
     ]
-    _, transcript = _transcript(archive, subtitles)
+    _, transcript, _ = _transcript(archive, subtitles)
     return _document(
         _str(video, "title") or "Video",
         _facts(_channel(video), _str(video, "publicationDate")[:10], _duration(video)),
