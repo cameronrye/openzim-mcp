@@ -508,7 +508,9 @@ class _MapMixin:
         def _validate_zim_path(self, zim_file_path: str) -> Path:
             """Resolve via ``ZimOperations`` on the concrete coordinator."""
 
-        def list_zim_files_data(self) -> List[Dict[str, Any]]:
+        def list_zim_files_data(
+            self, name_filter: Optional[str] = None
+        ) -> List[Dict[str, Any]]:
             """Resolve via ``ZimOperations`` on the concrete coordinator."""
 
     def answer_map_question(

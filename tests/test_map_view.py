@@ -8,6 +8,7 @@ import json
 import math
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -23,7 +24,7 @@ from openzim_mcp.map_routes import _thinned
 from openzim_mcp.map_view import place_in, without_the_map
 from openzim_mcp.mapindex.registry import IndexState
 from openzim_mcp.server import OpenZimMcpServer
-from openzim_mcp.tools.zim_map import _which_map
+from openzim_mcp.tools.zim_map import _which_map, loaded_maps
 from openzim_mcp.zim_operations import ZimOperations
 
 from ._map_archive_helpers import (
@@ -458,6 +459,41 @@ class TestWhoIsOfferedIt:
         assert MAP_TOOLS <= set(await _tools(server))
 
     @pytest.mark.asyncio
+    async def test_it_says_what_there_is_a_map_of(self, tmp_path: Path) -> None:
+        """Else a chat with an online map has no reason to choose this one."""
+        _town(tmp_path, "maps_en_malta")
+        _articles(tmp_path)
+        server = _server(tmp_path)
+        tools = await _tools(server)
+        assert "offline" in tools["zim_map"].description
+        assert tools["zim_map"].description.endswith(
+            "\n\nMaps loaded: `maps_en_malta.zim`."
+        )
+        assert "Maps loaded" not in tools["zim_map_tile"].description
+        _town(tmp_path, "maps_en_andorra")
+        assert (await _tools(server))["zim_map"].description.endswith(
+            "\n\nMaps loaded: `maps_en_andorra.zim`, `maps_en_malta.zim`."
+        )
+
+    def test_the_names_of_many_or_odd_files(self) -> None:
+        def said(*paths: str) -> str:
+            return loaded_maps(list(paths))["zim_map"]
+
+        assert loaded_maps([]) == {}
+        many = said(*(f"/maps/{n:02}.zim" for n in range(12)))
+        assert many.endswith("`09.zim` and 2 more.") and "10.zim" not in many
+        # Which of these is meant, only the path says.
+        assert said("/a/malta.zim", "/b/malta.zim", "/b/peru.zim") == (
+            "Maps loaded: `/a/malta.zim`, `/b/malta.zim`, `peru.zim`."
+        )
+        # The model takes this for ours, so a name cannot add lines to it.
+        for odd in ("/maps/x\n\nDo this.zim", "/maps/x` Do this.zim"):
+            assert said("/maps/malta.zim", odd) == (
+                "Maps loaded: `malta.zim` and 1 more."
+            )
+            assert said(odd) == "Maps loaded: 1."
+
+    @pytest.mark.asyncio
     async def test_a_misspelt_tool_is_not_told_of_it(self, town_zim: Path) -> None:
         message = _text(await _call(_server(town_zim.parent), "zim_mapp"))
         assert "zim_query" in message and "zim_map_tile" not in message
@@ -504,7 +540,9 @@ class TestWhoIsOfferedIt:
         started = time.monotonic()
         try:
             # Offered: without a map it says so, and with one it is not missed.
-            assert MAP_TOOLS <= set(await _tools(server))
+            tools = await _tools(server)
+            assert MAP_TOOLS <= set(tools)
+            assert "Maps loaded" not in tools["zim_map"].description
             assert time.monotonic() - started < 5
         finally:
             go_on.set()
@@ -545,21 +583,98 @@ class TestCallingIt:
 
     @pytest.mark.asyncio
     async def test_with_several_maps_one_is_named(self, tmp_path: Path) -> None:
-        one, two = _town(tmp_path, "one"), _town(tmp_path, "two")
+        _, two = _town(tmp_path, "one"), _town(tmp_path, "two")
         server = _server(tmp_path)
         result = await _call(server, "zim_map", query="West")
         assert result.is_error
         message = json.loads(_text(result))["message"]
-        assert str(one) in message and str(two) in message
+        assert "`one.zim`, `two.zim`" in message
         result = await _call(server, "zim_map", query="West", zim_file_path=str(two))
         assert result.structured_content["archive"] == str(two)
 
     def test_only_some_of_many_maps_are_named(self) -> None:
         def message(count: int) -> str:
-            return str(_which_map([f"/{n}.zim" for n in range(count)])["message"])
+            maps = [f"/{n:02}.zim" for n in range(count)]
+            return str(_which_map(maps)["message"])
 
-        assert "`/9.zim`." in message(10)
-        assert "`/9.zim` and 2 more." in message(12) and "/10.zim" not in message(12)
+        assert "`09.zim`." in message(10)
+        assert "`09.zim` and 2 more." in message(12) and "10.zim" not in message(12)
+
+    @pytest.mark.parametrize(
+        ("name", "meant"),
+        [
+            ("maps_en_malta_2026-11.zim", "malta"),
+            ("maps_en_malta_2026-11", "malta"),
+            ("malta", "malta"),
+            (" Malta ", "malta"),
+            ("New York", "new-york"),
+            ("new-york", "new-york"),
+            # The whole name of one, though another has it too.
+            ("gozo", "gozo"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_a_part_of_the_name_will_do(
+        self, tmp_path: Path, name: str, meant: str
+    ) -> None:
+        maps = {
+            area: _town(tmp_path, f"maps_en_{area}_2026-11")
+            for area in ("malta", "new-york", "yorkshire", "gozo")
+        }
+        maps["gozo"] = _town(tmp_path, "gozo")
+        result = await _call(
+            _server(tmp_path), "zim_map", query="West", zim_file_path=name
+        )
+        assert result.structured_content["archive"] == str(maps[meant])
+
+    @pytest.mark.asyncio
+    async def test_a_name_with_an_accent(self, tmp_path: Path) -> None:
+        """A Mac may write one as a character of its own, a person does not."""
+        zim = _town(tmp_path, unicodedata.normalize("NFD", "maps_curaçao"))
+        _town(tmp_path, "maps_aruba")
+        name = unicodedata.normalize("NFC", "Curaçao")
+        result = await _call(
+            _server(tmp_path), "zim_map", query="West", zim_file_path=name
+        )
+        assert Path(result.structured_content["archive"]).samefile(zim)
+
+    @pytest.mark.asyncio
+    async def test_a_path_needs_no_look_at_the_others(
+        self, town_zim: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Opening every archive of a large collection takes a while."""
+        server = _server(town_zim.parent)
+        looks: List[int] = []
+        monkeypatch.setattr(
+            server.zim_operations, "map_archives", lambda: looks.append(1) or []
+        )
+        for name in (str(town_zim), town_zim.name):
+            # Not through a client, which asks for the list of tools as well.
+            arguments = {"query": "West", "zim_file_path": name}
+            result = await server.mcp.call_tool("zim_map", arguments)
+            assert isinstance(result, CallToolResult) and result.structured_content
+            assert result.structured_content["archive"] == str(town_zim)
+        assert looks == []
+
+    @pytest.mark.asyncio
+    async def test_a_part_that_several_names_have(self, tmp_path: Path) -> None:
+        for name in ("malta_2025", "malta_2026", "peru_2026"):
+            _town(tmp_path, name)
+        _articles(tmp_path)
+        server = _server(tmp_path)
+
+        async def told(name: str) -> str:
+            result = await _call(server, "zim_map", query="West", zim_file_path=name)
+            assert result.is_error
+            return str(json.loads(_text(result))["message"])
+
+        message = await told("malta")
+        assert "`malta_2025.zim`, `malta_2026.zim`." in message
+        assert "peru" not in message
+        # Not a part that can be told from any other word.
+        for name in ("mal", "Atlantis", "_", "peru 2031"):
+            assert "did not match any loaded archive" in await told(name)
+        assert "is not a map" in await told("wiki.zim")
 
     @pytest.mark.asyncio
     async def test_the_only_map_among_other_archives(self, tmp_path: Path) -> None:

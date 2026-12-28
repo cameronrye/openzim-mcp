@@ -29,7 +29,7 @@ from .security import (
 )
 from .simple_tools import SimpleToolsHandler
 from .tools import register_phase_f_tools
-from .tools.zim_map import map_view
+from .tools.zim_map import loaded_maps, map_view
 from .zim_operations import ZimOperations
 
 logger = logging.getLogger(__name__)
@@ -405,7 +405,7 @@ class OpenZimMcpServer:
             archive_read_ttl_ms=config.resource_cache_ttl_seconds * 1000,
             sole_archive=self._sole_loaded_archive,
             extensions=[map_view(self)],
-            has_views=lambda: bool(self.zim_operations.map_archives()),
+            views=lambda: loaded_maps(self.zim_operations.map_archives()),
         )
         if self.subscription_bus is not None:
             # Bound the one dimension the SDK's handler leaves open: the
