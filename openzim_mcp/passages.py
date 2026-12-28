@@ -2,7 +2,8 @@
 
 What is said in a video is in a subtitle file, which no archive indexes. The
 text of a PDF is indexed since the middle of 2024, and not in older libraries.
-Both are read once, the first time such an archive is searched, into an index
+A lesson of freeCodeCamp and what a simulation is about are beside their pages.
+All are read once, the first time such an archive is searched, into an index
 that lives in memory. Nothing is written beside the archive.
 
 Most take a few seconds and a set of thousands of talks a quarter of a minute.
@@ -24,13 +25,15 @@ from unicodedata import category, normalize
 
 from openzim_mcp.app_pages import inner_text
 from openzim_mcp.bundle import open_archive_token
+from openzim_mcp.course_pages import what_it_teaches
 from openzim_mcp.timeout_utils import _DaemonExecutor
 
 logger = logging.getLogger(__name__)
 
 # How long the search that starts an index waits for it.
 MAX_WAIT_S = 10.0
-_MOST_KEPT = 4
+# What they take is bounded by their text. This only bounds how many there are.
+_MOST_KEPT = 16
 # Every TED talk there is comes to about 75 million characters.
 _MOST_TEXT = 100_000_000
 # Each page is opened to see whether it has a video. Beyond this it is a wiki
@@ -39,6 +42,11 @@ _MOST_PAGES = 50_000
 _MOST_ENTRIES = 1_000_000
 _MOST_WORDS = 12
 _SHOWN_WORDS = 48
+
+# Up to this many lessons or simulations are read in a second or two. That is
+# soon enough for a question put to every archive.
+_QUICK_PAGES = 2_000
+_QUICK_WAIT_S = 2.0
 
 # Reading stops then, whatever is left. The next archive is waiting.
 _MOST_SECONDS = 600
@@ -56,6 +64,11 @@ _NO_SPACE = "\u200b"
 _PAGE = "text/html"
 _PDF = "application/pdf"
 _SUBTITLES = "text/vtt"
+# A passage is short, so it may well lack these and still be about the rest.
+_SMALL_WORDS = frozenset(
+    "a about an and are as at be by for from in is it of on or that the this to "
+    "was were with".split()
+)
 
 
 def _well_formed(text: str) -> str:
@@ -103,7 +116,7 @@ class PassageIndex:
 
     @property
     def read(self) -> int:
-        """How many talks and documents are in it."""
+        """How many pages are in it."""
         return len(self._pages)
 
     @property
@@ -138,10 +151,11 @@ class PassageIndex:
         A page counts when it has every word, as in a search of the archive.
         ``known`` are paths that are not wanted.
         """
-        words = [
-            f'"{_LETTER.sub(_NO_SPACE, word)}"'
-            for word in dict.fromkeys(_words(_well_formed(query)))
-        ][:_MOST_WORDS]
+        asked = list(dict.fromkeys(_words(_well_formed(query))))
+        telling = [word for word in asked if word.lower() not in _SMALL_WORDS]
+        words = [f'"{_LETTER.sub(_NO_SPACE, word)}"' for word in telling or asked][
+            :_MOST_WORDS
+        ]
         if not words:
             return [], 0
         one = "SELECT page FROM passage WHERE passage MATCH ?"
@@ -179,7 +193,9 @@ class PassageIndex:
 def fill(index: PassageIndex, archive: Any, counts: Dict[str, int]) -> None:
     """Read what ``archive`` holds beyond its own index into ``index``."""
     pdfs = counts[_PDF] > 0
-    pages = counts[_SUBTITLES] > 0 and counts[_PAGE] <= _MOST_PAGES
+    pages = counts[_PAGE] <= _MOST_PAGES and (
+        counts[_SUBTITLES] > 0 or bool(what_it_teaches(archive))
+    )
     total = archive.all_entry_count
     end = monotonic() + _MOST_SECONDS
     for number in range(total):
@@ -196,18 +212,25 @@ def fill(index: PassageIndex, archive: Any, counts: Dict[str, int]) -> None:
         is_pdf = mime.startswith(_PDF)
         if not (pdfs if is_pdf else pages and mime.startswith(_PAGE)):
             continue
-        try:
-            found = inner_text(archive, entry.path, mime, bytes(item.content))
-            if found is None:
-                continue
-            title, said = found
-            if is_pdf and _is_indexed(archive, entry.path, said):
-                pdfs = False
-                continue
-            index.add(entry.path, title, said)
-        except Exception as e:
-            logger.info("could not read %s for the search: %s", entry.path, e)
+        if _is_known(index, archive, entry.path, item, is_pdf):
+            pdfs = False
     index.progress = 1.0
+
+
+def _is_known(
+    index: PassageIndex, archive: Any, path: str, item: Any, is_pdf: bool
+) -> bool:
+    """Whether the archive finds this PDF itself. If not, add the entry."""
+    try:
+        found = inner_text(archive, path, item.mimetype, bytes(item.content))
+        if found:
+            title, said = found
+            if is_pdf and _is_indexed(archive, path, said):
+                return True
+            index.add(path, title, said)
+    except Exception as e:
+        logger.info("could not read %s for the search: %s", path, e)
+    return False
 
 
 def _is_indexed(archive: Any, path: str, said: Sequence[Tuple[str, str]]) -> bool:
@@ -255,25 +278,38 @@ class PassageIndexes:
 
         With ``start`` unset, one that is not there already is empty and stays
         so: a search across every archive should not set off the reading of each.
+        Lessons and simulations are read all the same when there is room, because
+        that takes a moment.
         """
         # Names this very file, so an archive replaced on disk is read anew.
         key = (str(path), open_archive_token(path))
+        wait = 0.0
         with self._lock:
             index = self._kept.get(key)
             if index is not None:
                 self._kept.move_to_end(key)
             else:
                 counts = _count(archive, _SUBTITLES, _PDF, _PAGE)
-                holds_more = counts[_SUBTITLES] or counts[_PDF]
+                courses = bool(what_it_teaches(archive))
+                holds_more = counts[_SUBTITLES] or counts[_PDF] or courses
                 if not holds_more or archive.all_entry_count > _MOST_ENTRIES:
                     return None
                 index = PassageIndex()
-                if start:
+                quick = (
+                    courses
+                    and counts[_PAGE] <= _QUICK_PAGES
+                    and len(self._kept) < _MOST_KEPT
+                )
+                if start or quick:
                     self._make_room()
                     self._kept[key] = index
                     self._worker.submit(self._fill, index, archive, counts)
+                    if not start:
+                        wait = _QUICK_WAIT_S
         if start:
             index.wait()
+        elif wait:
+            index.finished.wait(wait)
         return index
 
     def _make_room(self) -> None:

@@ -399,9 +399,9 @@ zim_search(
 
 **Asking a question.** Full-text search only returns pages that hold every word of the query. When the query is an English question, the words that merely ask it ("how do I", "what is the", "my") are left out, so "how do I read a csv file" is searched as "read csv file". The response still echoes the question as you wrote it. If a page's title holds the whole question, as with a song called "What Is Love" or a Stack Exchange post, the search uses every word. Queries that are not questions are never changed. This applies wherever full-text search runs, including `zim_query`, `cross_file=True` and `synthesize=True`.
 
-**What is said in a video, and older PDFs.** An archive's search index leaves out subtitles, and archives built before August 2024 leave out the text of PDFs. When its own results do not fill the first page, a search of one archive adds the talks and documents that hold every word. Their snippet starts with the place, such as `At 1:08:` or `Page 2:`.
+**What is said in a video, lessons, and older PDFs.** An archive's search index leaves out subtitles, the lessons of freeCodeCamp and what a PhET simulation is about, and archives built before August 2024 leave out the text of PDFs. When its own results do not fill the first page, a search of one archive adds the pages that hold every word, small ones such as "about" aside. Their snippet starts with the place, such as `At 1:08:` or `Page 2:`.
 
-The text is read into memory the first time such an archive is searched. That took 2 to 3 seconds for the libraries we tried, and 17 seconds for a made-up set of 7,400 talks. A search waits up to 10 seconds, then answers from what has been read so far and says so in `_meta.hint`. Reading stops after 10 minutes or 100 million characters, and the hint then says how far it got. Subtitles are searched in the archive's main language, or in English. A search with a filter or `cross_file=True` does not start this, though a search across files uses what is already there.
+The text is read into memory the first time such an archive is searched. That took 2 to 3 seconds for the libraries we tried, and 17 seconds for a made-up set of 7,400 talks. A search waits up to 10 seconds, then answers from what has been read so far and says so in `_meta.hint`. Reading stops after 10 minutes or 100 million characters, and the hint then says how far it got. Subtitles are searched in the archive's main language, or in English. A search with a filter or `cross_file=True` does not start this, though a search across files uses what is already there. Lessons and simulations take under a second to read, so any search reads them.
 
 **Returns:** mode-shaped response — `SearchResponse` / `SearchAllResponse` / `SearchWithFiltersResponse` / `FindEntryResponse` / `SearchSuggestionsResponse` — or `ToolErrorPayload` on validation failure. Every `next_cursor` in these responses is nulled; page with `offset`.
 
@@ -543,17 +543,19 @@ zim_get_section(
 | `include_subsections` | Default `True` — nested subsections are returned with the named section. Set `False` for just the section's own body |
 | `compact` | Default `True` (compact rendering — `[Table N: …]` placeholders instead of full tables). Since v2.4.0, `compact=False` returns the true raw section body with full tables |
 
-**Talks, videos, books and PDFs.** Some archives are small web apps, where the page itself is only a title and a script. OpenZIM MCP fills such a page in from the files stored beside it, for every tool that reads pages:
+**Talks, videos, books, courses and PDFs.** Some archives are small web apps, where the page itself is only a title and a script. OpenZIM MCP fills such a page in from the files stored beside it, for every tool that reads pages:
 
 | Archive | What the page holds |
 |---|---|
 | TED | The talk's title and description in one language, then a `Transcript` section with a time on each paragraph |
 | YouTube | Channel, date and length, the description, the chapters, and the transcript when the video has subtitles |
 | Project Gutenberg | Author, summary, and the path of the book's full text |
+| freeCodeCamp | The lesson, with `Instructions`, `Tests`, `Starting code` and `Solution` as sections, its place in the course, and a link to the next one |
+| PhET | What the simulation is about and its subjects. The simulation itself is a program and cannot be read |
 | Any page with a video that has subtitles | The page as it is, with the transcript added |
 | A PDF | Its text, with a `Page N` heading for each page. Ask for one page with `zim_get_section` |
 
-The transcript is in the archive's main language, or English when that is missing. The page names the other languages and gives the path of one, such as `videos/2157/subs/subs_ar.vtt`, which reads as plain text. The front pages of the first three, and of document libraries made with nautilus, list what they hold, up to 100.
+The transcript is in the archive's main language, or English when that is missing. The page names the other languages and gives the path of one, such as `videos/2157/subs/subs_ar.vtt`, which reads as plain text. The front pages of the first three, and of document libraries made with nautilus, list what they hold, up to 100. The front page of a course names all its lessons, up to 1,000, and that of PhET all its simulations. `list simulations` or `list courses` shows it, whichever archive has it.
 
 A scanned PDF is only pictures of its pages, so there is no text to read, and the answer says so. The file itself is still served with `binary=True`.
 

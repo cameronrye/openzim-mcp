@@ -41,6 +41,17 @@ _ASKS_MEANING = re.compile(
 _ASKS_WHAT_IT_MEANS = re.compile(
     r"what\s+(?:does|do|did)\s+(?P<word>\S.*?)\s+mean", re.IGNORECASE
 )
+_ASKS_WHAT_THERE_IS = re.compile(
+    r"\W*(?:please\s+)?(?:(?:can|could)\s+you\s+)?"
+    r"(?:list|show|browse|get|which|what)\s+"
+    r"(?:(?:are|me|all|of|the|my|your|any|available|interactive)\s+)*"
+    r"(?P<what>simulations|sims|courses|lessons)"
+    r"(?:\s+(?:are\s+)?(?:there|here|available)"
+    r"|\s+(?:(?:do|can)\s+)?(?:you|we|i)\s+(?:have|use|see|run|take))?"
+    r"(?:\s*,?\s*please)?[\s?.!]*",
+    re.IGNORECASE,
+)
+_COURSES = frozenset({"courses", "lessons"})
 # A saying can be looked up too, a sentence cannot.
 _MOST_WORDS_IN_A_TERM = 4
 # "World War II" is asked for as "world war 2".
@@ -156,6 +167,17 @@ def term_asked(query: str) -> Optional[str]:
     asked = _ASKS_WHAT_IT_MEANS.fullmatch(text) or _ASKS_MEANING.fullmatch(text)
     term = asked.group("word").strip(_QUOTES) if asked else ""
     return term if 0 < len(term.split()) <= _MOST_WORDS_IN_A_TERM else None
+
+
+def listing_asked(query: str) -> Optional[str]:
+    """What ``query`` wants a list of: "simulations", "courses", or nothing.
+
+    Only when it wants all of them: "simulations about waves" is a search.
+    """
+    asked = _ASKS_WHAT_THERE_IS.fullmatch(" ".join(query.split()))
+    if not asked:
+        return None
+    return "courses" if asked["what"].lower() in _COURSES else "simulations"
 
 
 def meaning_asked(query: str) -> bool:

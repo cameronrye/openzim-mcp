@@ -30,6 +30,9 @@ _POSSESSIVES = frozenset({"my", "your", "our"})
 
 _SMALL = _ASKING | _VERBS | _VERBS_AND_NAMES | _ARTICLES | _PRONOUNS
 
+# "is there a talk about it"
+_THERE = frozenset({"is", "are", "was", "were"})
+
 # "how big is", "how long does": the page gives a figure, not the word.
 _MEASURES = frozenset(
     "big deep far fast heavy high hot large long often old small tall wide".split()
@@ -97,6 +100,8 @@ def _only_asks(at: int, words: Sequence[str], plain: Sequence[str]) -> bool:
     """Whether the word at ``at`` is there for the question, not the subject."""
     word = plain[at]
     before = plain[at - 1] if at else ""
+    if word == "there" and at == 1 and before in _THERE:
+        return True
     if before == "how" and at == 1:
         if word in {"much", "many"}:
             return True
