@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import ast
 import json
+import tracemalloc
 from pathlib import Path
+from time import monotonic
 from types import SimpleNamespace
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import pytest
 from libzim.writer import Creator, Hint, Item, StringProvider
 from pypdf import PageObject
 from pypdf.errors import LimitReachedError
 
-from openzim_mcp import pdf_text
+from openzim_mcp import app_pages, pdf_text
 from openzim_mcp.app_pages import full_page, served_as
 from openzim_mcp.simple_tools import SimpleToolsHandler
 from tests._pdf_files import make_pdf
@@ -214,7 +217,8 @@ class TestTheWholePage:
             {"ti": "Full", "aut": "Ann", "dsc": "A <guide>", "fp": ["f.pdf", "g.pdf"]},
         ]
         home = b"<script src='nautilus.js'></script>"
-        files = _Files({"lib/database.js": f"var DATABASE = {rows};".encode()})
+        script = "".join(f"{row!r},\n" for row in rows)
+        files = _Files({"lib/database.js": f"var DATABASE = [\n{script}];".encode()})
         page = full_page(files, "lib/home", "text/html", home).decode()
         assert page == _whole(
             "Documents",
@@ -222,6 +226,52 @@ class TestTheWholePage:
             '<ul><li><a href="files/b.pdf">Bare</a></li>',
             '<li><a href="files/f.pdf">Full</a>, Ann: A &lt;guide&gt;</li></ul>',
         )
+
+    def test_a_damaged_record_does_not_lose_the_others(self) -> None:
+        script = (
+            b"var DATABASE = [\n{'ti': 'Cut off', 'fp': ['x\n{'a set'},\n"
+            b"{'ti': 'Too long', 'fp': ['" + b"x" * 70_000 + b"']},\n"
+            b"{'ti': 'Half \\ud83d', 'fp': ['b.pdf']},\n];\n"
+        )
+        files = _Files({"database.js": script, "files/b.pdf": b""})
+        home = full_page(files, "home", "text/html", b"<script src='nautilus.js'>")
+        assert b"Documents: 1<" in home and b">Half ?</a>" in home
+        page = full_page(files, "files/b.pdf", "application/pdf", make_pdf(["x"]))
+        assert b"<h1>Half ?</h1>" in page
+
+    def test_a_list_that_is_not_one_of_documents_costs_little(self) -> None:
+        """Parsed whole, a megabyte of ``1,`` takes half a gigabyte."""
+        script = b"var DATABASE = [" + b"1," * 500_000 + b"]"
+        files = _Files({"database.js": script, "files/a.pdf": b""})
+        raw = make_pdf(["x"])
+        tracemalloc.start()
+        try:
+            full_page(files, "files/a.pdf", "application/pdf", raw)
+            assert tracemalloc.get_traced_memory()[1] < 20_000_000
+        finally:
+            tracemalloc.stop()
+
+    def test_the_list_is_parsed_once_for_all_its_documents(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parsed: List[str] = []
+
+        def literal_eval(row: str) -> Any:
+            parsed.append(row)
+            return ast.literal_eval(row)
+
+        fake = SimpleNamespace(literal_eval=literal_eval)
+        monkeypatch.setattr(app_pages, "ast", fake)
+        rows = "".join(f"{{'ti': 'T{n}', 'fp': ['{n}.pdf']}},\n" for n in range(30))
+        files = {f"files/{n}.pdf": b"" for n in range(30)}
+        archive = _Files(
+            {"database.js": f"var DATABASE = [\n{rows}];".encode(), **files}
+        )
+        raw = make_pdf(["x"])
+        for n, path in enumerate(list(files)[:10]):
+            page = full_page(archive, path, "application/pdf", raw)
+            assert f"<h1>T{n}</h1>".encode() in page
+        assert len(parsed) == 30
 
     @pytest.mark.parametrize("database", [None, b"var DATABASE = [];", b"var x"])
     def test_a_library_without_records_keeps_its_page(
@@ -238,8 +288,8 @@ class TestDamage:
     ) -> None:
         real = PageObject.extract_text
 
-        def extract(page: PageObject) -> str:
-            text = real(page)
+        def extract(page: PageObject, **how: Any) -> str:
+            text = real(page, **how)
             if "bad" in text:
                 raise TypeError("odd font")
             return text
@@ -252,7 +302,7 @@ class TestDamage:
     def test_a_file_with_only_bad_pages_could_not_be_read(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def extract(_page: PageObject) -> str:
+        def extract(_page: PageObject, **_how: Any) -> str:
             raise TypeError("odd font")
 
         monkeypatch.setattr(PageObject, "extract_text", extract)
@@ -264,11 +314,29 @@ class TestLimits:
     def test_a_long_document_stops_when_time_is_up(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        ticks = iter(range(0, 1000, 8))  # 20 seconds is over at the third look
-        monkeypatch.setattr(pdf_text, "monotonic", lambda: next(ticks))
+        real, clock = PageObject.extract_text, [0]
+
+        def extract(page: PageObject, **how: Any) -> str:
+            clock[0] += 8  # 20 seconds is over on the third page
+            return real(page, **how)
+
+        monkeypatch.setattr(pdf_text, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(PageObject, "extract_text", extract)
         page = _page(make_pdf(*(["word"] for _ in range(9)))).decode()
-        assert "Page 2<" in page and "Page 9<" not in page
+        assert "Page 2<" in page and "Page 3<" not in page
         assert "Only the first 2 of 9 pages could be read in time." in page
+
+    def test_a_page_that_never_ends_is_left_half_way(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A tiny file can draw the same large block thousands of times."""
+        monkeypatch.setattr(pdf_text, "_MOST_SECONDS", 0.3)
+        began = monotonic()
+        page = _page(_repeating(4_900)).decode()
+        assert monotonic() - began < 5
+        assert "PDF, 1 page. Reading the first one took too long." in page
+        assert "Page 1<" not in page
+        assert "Page 1<" in _page(_repeating(1)).decode()
 
     def test_a_preview_reads_only_the_first_pages(self) -> None:
         page = _page(make_pdf(["one"], ["two"], ["three"]), pages=2).decode()
@@ -279,6 +347,9 @@ class TestLimits:
         page = _page(make_pdf([], ["two"]), pages=1).decode()
         assert "PDF, 2 pages." in page and "images" not in page
 
+    def test_a_document_without_pages(self) -> None:
+        assert "<p>PDF, 0 pages.</p>" in _page(make_pdf()).decode()
+
     def test_what_a_document_says_is_never_markup(self) -> None:
         page = _page(make_pdf(["<script>1</script> & <b>"])).decode()
         assert "&lt;script&gt;" in page and "<script" not in page
@@ -286,6 +357,15 @@ class TestLimits:
     def test_dots_that_lead_to_a_page_number_are_shortened(self) -> None:
         page = _page(make_pdf(["Knots ................ 12", "Wait... what"])).decode()
         assert "Knots … 12" in page and "Wait... what" in page
+
+    def test_half_a_character_does_not_lose_the_document(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A font may map a glyph to one half of an emoji, or to both in turn."""
+        texts = iter(["a \ud83d b", "c \ud83d\ude00 d"])
+        monkeypatch.setattr(PageObject, "extract_text", lambda *_, **__: next(texts))
+        page = _page(make_pdf(["1"], ["2"])).decode()
+        assert "<p>a \ufffd b</p>" in page and "<p>c \U0001f600 d</p>" in page
 
     def test_a_locked_file_says_so(self) -> None:
         lock = (
@@ -304,6 +384,23 @@ class TestLimits:
             pdf_text.read(_chain(450))
 
 
+def _repeating(times: int) -> bytes:
+    """A PDF with one page that draws the same form this many times."""
+    form = f"BT /F1 12 Tf {'(x) Tj ' * 5_000}ET"
+    draw = "/X Do " * times
+    fonts = "/Font << /F1 5 0 R >>"
+    return _pdf(
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R "
+        f"/Resources << {fonts} /XObject << /X 6 0 R >> >> >>",
+        f"<< /Length {len(draw)} >>\nstream\n{draw}\nendstream",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        f"<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Length {len(form)} "
+        f"/Resources << {fonts} >> >>\nstream\n{form}\nendstream",
+    )
+
+
 def _chain(depth: int) -> bytes:
     """A PDF whose every page hangs one level below the page before it."""
     objects = ["<< /Type /Catalog /Pages 2 0 R >>"]
@@ -317,6 +414,10 @@ def _chain(depth: int) -> bytes:
         objects.append(
             f"<< /Type /Page /Parent {me} 0 R /MediaBox [0 0 9 9] /Resources << >> >>"
         )
+    return _pdf(*objects)
+
+
+def _pdf(*objects: str) -> bytes:
     out, places = b"%PDF-1.4\n", []
     for number, body in enumerate(objects, 1):
         places.append(len(out))
