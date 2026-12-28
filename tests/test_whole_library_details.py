@@ -135,6 +135,16 @@ class TestTheWords:
         ask_for_the_term("define red", "summary", params)
         assert params == {"entry_path": "red"}
 
+    def test_only_its_name_is_left_out(self, tmp_path: Path) -> None:
+        """A forum on invented languages has nothing on who invented radio."""
+        rows = [("p", "Radio plays", HTML, "<p>Radio.</p>")]
+        about = {"Title": "Forum", "Description": "Invented languages"}
+        write_zim(tmp_path / "a.zim", rows, indexed=True, metadata=about)
+        ops = make_zim_ops(str(tmp_path))
+        assert ops.fitting_archives("invented radio") == []
+        found = ops.fitting_archives("forum radio")
+        assert found[0].instead == "radio"
+
     def test_what_the_archive_has_it_under(self) -> None:
         params: Dict[str, Any] = {"topic": "Berlin guide", "decomposition_hint": {}}
         ask_instead(Choice("a"), "tell_me_about", params)
@@ -194,10 +204,13 @@ class TestTheMap:
         assert ops.fitting_archives("stories near Elsewhere")
         assert calls == [False, True]
 
-    def test_a_travel_guide_tells_the_way_before_others(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("name", ["europe_travel", "wikivoyage_en_europe"])
+    def test_a_travel_guide_tells_the_way_before_others(
+        self, tmp_path: Path, name: str
+    ) -> None:
         many = {f"Page_{n}": "Filler." for n in range(30)}
         big = _write(tmp_path, "encyclopedia", {"Rome": "A city.", **many})
-        guide = _write(tmp_path, "europe_travel", {"Rome": "Take the train."})
+        guide = _write(tmp_path, name, {"Rome": "Take the train."})
         ops = make_zim_ops(str(tmp_path))
         assert [f.archive for f in ops.archives_with("Rome")] == [big, guide]
         found = ops.archives_with("Rome", travel=True)
