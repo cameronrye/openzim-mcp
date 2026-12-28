@@ -179,33 +179,40 @@ class _LibraryMixin:
                 if self.map_knows(archive, path, question, wait=False):
                     score = _ON_THE_MAP.get(question.ask, _ALSO_ON_THE_MAP)
                     return Fit(str(path), score, whole=True)
-            instead = ""
-            pages, matches = _best_pages(archive, text)
-            if not pages:
-                rest = without_its_name(text, about)
-                if rest and rest != text:
-                    pages, matches = _best_pages(archive, rest)
-                    instead = rest
-            passages = self._passage_indexes.get(archive, path, start=False)
-            if passages:
-                known = {page.path for page in pages}
-                more, count = passages.find(text, known, _BY_TITLE)
-                pages += [Page(passage.path, passage.title) for passage in more]
-                matches += count
-            found = fit(str(path), asked, about, pages, matches)
-            return found._replace(instead=instead) if found else None
+            return self._fit(archive, path, about, text, asked)
 
         fits = self._each_archive(look)
-        if question and len(maps) == 1 and _only_for_a_map(question):
-            # Its streets can only be found once it has been indexed.
-            path = maps[0]
-            if not any(found.archive == str(path) for found in fits):
-                with _zim_ops_mod.zim_archive(path) as archive:
-                    if self.map_knows(archive, path, question, wait=True):
-                        score = _ON_THE_MAP.get(question.ask, _ALSO_ON_THE_MAP)
-                        fits.append(Fit(str(path), score, whole=True))
-                        fits.sort(key=lambda found: -found.score)
-        return fits
+        if not question or len(maps) != 1 or not _only_for_a_map(question):
+            return fits
+        path = maps[0]
+        if any(found.archive == str(path) for found in fits):
+            return fits
+        # Its streets can only be found once it has been indexed.
+        with _zim_ops_mod.zim_archive(path) as archive:
+            if self.map_knows(archive, path, question, wait=True):
+                score = _ON_THE_MAP.get(question.ask, _ALSO_ON_THE_MAP)
+                fits.append(Fit(str(path), score, whole=True))
+        return sorted(fits, key=lambda found: -found.score)
+
+    def _fit(
+        self, archive: Archive, path: Path, about: About, text: str, asked: str
+    ) -> Optional[Fit]:
+        """How well the pages of one archive answer ``asked``, by its ``text``."""
+        instead = ""
+        pages, matches = _best_pages(archive, text)
+        if not pages:
+            rest = without_its_name(text, about)
+            if rest and rest != text:
+                pages, matches = _best_pages(archive, rest)
+                instead = rest
+        passages = self._passage_indexes.get(archive, path, start=False)
+        if passages:
+            known = {page.path for page in pages}
+            more, count = passages.find(text, known, _BY_TITLE)
+            pages += [Page(passage.path, passage.title) for passage in more]
+            matches += count
+        found = fit(str(path), asked, about, pages, matches)
+        return found._replace(instead=instead) if found else None
 
     def archives_with(self, name: str, *, begins: bool = False) -> List[Fit]:
         """The archives with a page called ``name``, by title or by path.

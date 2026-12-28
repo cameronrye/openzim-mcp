@@ -218,7 +218,7 @@ def fit(
         archive,
         score,
         tuple(shown.values())[:_PAGES_SHOWN],
-        whole=any(share == 1.0 for _, _, share in ranked),
+        whole=any(share >= 1 for _, _, share in ranked),
     )
 
 
