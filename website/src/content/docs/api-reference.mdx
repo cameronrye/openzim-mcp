@@ -376,7 +376,7 @@ zim_search(
 
 **What is said in a video, and older PDFs.** An archive's search index leaves out subtitles, and archives built before August 2024 leave out the text of PDFs. When its own results do not fill the first page, a search of one archive adds the talks and documents that hold every word. Their snippet starts with the place, such as `At 1:08:` or `Page 2:`.
 
-The text is read into memory the first time such an archive is searched. That takes under 3 seconds for most, and about 15 seconds for a set of 7,400 talks. A search waits up to 10 seconds, then answers from what has been read so far and says so in `_meta.hint`. Subtitles are searched in the archive's main language, or in English. A search with a filter or `cross_file=True` does not start this, though a search across files uses what is already there.
+The text is read into memory the first time such an archive is searched. That took 2 to 3 seconds for the libraries we tried, and 17 seconds for a made-up set of 7,400 talks. A search waits up to 10 seconds, then answers from what has been read so far and says so in `_meta.hint`. Reading stops after 10 minutes or 100 million characters, and the hint then says how far it got. Subtitles are searched in the archive's main language, or in English. A search with a filter or `cross_file=True` does not start this, though a search across files uses what is already there.
 
 **Returns:** mode-shaped response — `SearchResponse` / `SearchAllResponse` / `SearchWithFiltersResponse` / `FindEntryResponse` / `SearchSuggestionsResponse` — or `ToolErrorPayload` on validation failure. Every `next_cursor` in these responses is nulled; page with `offset`.
 
