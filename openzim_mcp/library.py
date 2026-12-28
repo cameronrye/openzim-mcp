@@ -64,7 +64,7 @@ _TRAVELLING = re.compile(
     r"\b(?:things\s+to\s+(?:do|see)|(?:places|sights)\s+to\s+(?:go|see|visit)"
     r"|(?:what\s+to|what\s+can\s+i)\s+(?:do|see|visit)\s+in|where\s+to\s+(?:eat|go|stay)"
     r"|travel\s+guide|(?:trip|travel(?:l?ing)?|get(?:ting)?|day\s+trips?)\s+(?:from|to)"
-    r"|visit(?:ing)?|itinerary|sightseeing|nightlife|hotels?|hostels?|restaurants?)\b",
+    r"|get(?:ting)?\s+around|visit(?:ing)?|itinerary|sightseeing|nightlife|hotels?|hostels?|restaurants?)\b",
     re.IGNORECASE,
 )
 # A saying can be looked up too, a sentence cannot.

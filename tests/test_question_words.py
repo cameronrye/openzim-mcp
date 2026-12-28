@@ -17,7 +17,7 @@ import pytest
 from libzim.writer import Creator
 
 from openzim_mcp.library import subject_words
-from openzim_mcp.question_words import search_words
+from openzim_mcp.question_words import names_in, search_words
 from openzim_mcp.zim_operations import zim_archive
 from tests.conftest_v2_fixtures import _HtmlItem, make_zim_ops
 
@@ -272,6 +272,7 @@ class TestSmallWordsThatAreNames:
             ("what is hepatitis a?", "hepatitis a?"),
             ("what causes vitamin a deficiency", "causes vitamin a deficiency"),
             ("what is a group a streptococcus", "group a streptococcus"),
+            ("who are The Guess Who", "The Guess Who"),
         ],
     )
     def test_stay(self, query: str, words: str) -> None:
@@ -291,6 +292,24 @@ class TestSmallWordsThatAreNames:
     def test_a_capital_or_a_mark_may_mean_nothing(self, query: str, words: Any) -> None:
         found = search_words(query)
         assert found == words if words else found
+
+    @pytest.mark.parametrize(
+        ("query", "names"),
+        [
+            ("black holes. What are they", ""),
+            ("it was you and I who", ""),
+            ("A", ""),
+            ("WHAT IS A NOUN", "WHAT IS NOUN"),
+            ("who has the a", ""),
+            ("what is type a", "a"),
+            ("is it Will or I", "Will"),
+            ("they said I WILL", "WILL"),
+        ],
+    )
+    def test_which_words_are_names(self, query: str, names: str) -> None:
+        words = query.split()
+        marked = zip(words, names_in(words))
+        assert " ".join(word for word, is_name in marked if is_name) == names
 
     @pytest.mark.parametrize(
         ("query", "words"),

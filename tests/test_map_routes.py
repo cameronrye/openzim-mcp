@@ -583,6 +583,14 @@ class TestSteps:
         route = town.find((0, 0), (700, 0))
         assert roads(route) == ["First", "unnamed street"]
 
+    def test_a_ferry_that_is_named_only_in_part(self) -> None:
+        town = Town().road([(-300, 0), (0, 0)], "Quay")
+        town.road([(0, 0), (2_000, 0)], "Island Ferry", "ferry")
+        town.road([(2_000, 0), (4_000, 0)], kind="ferry")
+        town.road([(4_000, 0), (4_300, 0)], "Harbour")
+        route = town.find((-300, 0), (4_300, 0))
+        assert roads(route) == ["Quay", "Island Ferry", "Harbour"]
+
     def test_a_ferry_drawn_in_pieces_is_one_crossing(self) -> None:
         town = Town().road([(-500, 0), (0, 0)], "Quay")
         town.road([(0, 0), (2_000, 0)], "Island Ferry", "ferry")

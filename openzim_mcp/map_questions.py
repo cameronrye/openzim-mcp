@@ -269,11 +269,10 @@ def _far_question(words: List[str], low: List[str]) -> Optional[MapQuestion]:
         start += 1
     if start == len(low):
         return None
-    from_first = low[start] in ("from", "between")
-    if from_first:
+    if low[start] in ("from", "between"):
         start += 1
     # "How far is Elephant and Castle from Bank": the "and" is in a name there.
-    for split in ("to", "and") if from_first else ("from", "to", "and"):
+    for split in ("from", "to", "and"):
         if split in low[start + 1 : -1]:
             at = low.index(split, start + 1)
             one, other = _name(words[start:at]), _name(words[at + 1 :])
@@ -313,7 +312,7 @@ def parse_coordinates(text: str) -> Optional[Point]:
 
 def _by_compass(text: str) -> Optional[Point]:
     """A position that says which way it counts, in either order."""
-    match = _COMPASS_RE.fullmatch(text.upper()) if len(text) <= 100 else None
+    match = _COMPASS_RE.fullmatch(text.upper())
     if not match:
         return None
     found: Dict[bool, float] = {}

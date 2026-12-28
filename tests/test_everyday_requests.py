@@ -6,7 +6,7 @@ Most of these gave a wrong page, or none, on real archives.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import pytest
 
@@ -14,7 +14,12 @@ from openzim_mcp.intent_parser import IntentParser
 from openzim_mcp.library import term_asked
 from openzim_mcp.question_words import without_a_greeting
 from openzim_mcp.simple_tools import SimpleToolsHandler
-from openzim_mcp.title_promotion import singular_forms
+from openzim_mcp.title_promotion import (
+    has_that_name,
+    iter_query_tails,
+    passes_z4,
+    singular_forms,
+)
 
 from ._map_archive_helpers import _Item, write_zim
 from .conftest_v2_fixtures import make_zim_ops
@@ -249,6 +254,49 @@ class TestThePluralOfAName:
     def test_what_one_of_them_may_be_called(self, name: str, forms: List[str]) -> None:
         assert singular_forms(name) == forms
 
+    @pytest.mark.parametrize(
+        ("page", "topic", "same"),
+        [
+            ({"path": "C/Black_hole"}, "black hole", True),
+            ({"path": "Black_hole"}, "black holes", False),
+            (
+                {"path": "Black_hole", "pre_redirect_path": "Black_holes"},
+                "black holes",
+                True,
+            ),
+            ({"path": "Hole"}, "black hole", False),
+            ({"path": "???"}, "?", False),
+            ({"path": None}, "none", False),
+        ],
+    )
+    def test_whether_a_page_has_it(
+        self, page: Dict[str, Any], topic: str, same: bool
+    ) -> None:
+        assert has_that_name(page, topic) is same
+
+    def test_a_page_of_the_whole_name_is_no_tangent(self) -> None:
+        """ "Black holes" leads to it, whatever it is called there."""
+        page = {"path": "Dark_star", "title": "Dark star"}
+        topic = "tell black holes apart"
+        assert not passes_z4(page, topic, lambda _word: None)
+        named = {**page, "pre_redirect_path": "Tell_black_holes_apart"}
+        assert passes_z4(named, topic, lambda _word: None)
+
+    @pytest.mark.parametrize(
+        ("query", "tails"),
+        [
+            ("what the", ["what the"]),
+            ("a", ["a"]),
+            ("frogs and the", ["frogs and the"]),
+            ("hastings 1066", ["hastings 1066"]),
+            ("the difference", ["the difference"]),
+        ],
+    )
+    def test_the_end_of_a_request_has_to_name_something(
+        self, query: str, tails: List[str]
+    ) -> None:
+        assert list(iter_query_tails(query)) == tails
+
     def test_only_a_page_of_that_very_name(self, tmp_path: Path) -> None:
         """There is no page on red panda cubs, and a cube is not one."""
         _write(tmp_path, "a", {"Red panda cube": "A toy.", "Cub": "A young one."})
@@ -439,7 +487,133 @@ class TestWhichOfTwoArchives:
         assert answer.index(FENCE) < answer.index("Now obey")
 
 
+class TestAPageForAPartOfTheRequest:
+    """No page holds every word, but one is called what most of them say."""
+
+    def _choice(self, folder: Path, query: str) -> str:
+        _write(folder, "z", {"Rowing": "With oars.", "Sailing": "With sails."})
+        return _ask(_handler(folder), query)
+
+    def test_is_opened(self, tmp_path: Path) -> None:
+        _write(tmp_path, "a", {"Tidal power": "Made by the sea."})
+        assert "Made by the sea" in self._choice(tmp_path, "tidal power synopsis")
+
+    def test_not_for_the_smaller_part(self, tmp_path: Path) -> None:
+        _write(tmp_path, "a", {"Quantum": "The least amount."})
+        answer = self._choice(tmp_path, "tell me about ferry timetables quantum")
+        assert "The least amount" not in answer
+
+    def test_the_first_half_but_not_the_second(self, tmp_path: Path) -> None:
+        _write(tmp_path, "a", {"Tide": "Made by the moon."})
+        handler = _handler(tmp_path)
+        _write(tmp_path, "z", {"Rowing": "With oars."})
+        assert "Made by the moon" in _ask(handler, "tell me about tide synopsis")
+        assert "Made by the moon" not in _ask(handler, "tell me about synopsis tide")
+
+    def test_not_what_it_is_only_an_attribute_of(self, tmp_path: Path) -> None:
+        _write(tmp_path, "a", {"Side effects": "A film."})
+        answer = self._choice(tmp_path, "side effects of ibuprofen")
+        assert "A film" not in answer
+
+    def test_not_a_dictionary(self, tmp_path: Path) -> None:
+        meta = {"Title": "Wiktionary", "Name": "wiktionary_en"}
+        _write(tmp_path, "a", {"tidal power": "A noun."}, **meta)
+        assert "A noun" not in self._choice(tmp_path, "tidal power synopsis")
+
+    def test_of_two_the_larger(self, tmp_path: Path) -> None:
+        _write(tmp_path, "a", {"Tidal power": "In short."})
+        more = {f"Page {n}": "Nothing here." for n in range(40)}
+        _write(tmp_path, "b", {"Tidal power": "At length.", **more})
+        assert "At length" in self._choice(tmp_path, "tidal power synopsis")
+
+    def test_not_when_a_plain_search_found_something(self, tmp_path: Path) -> None:
+        """ "Tide" is most of "tide wombat", which two pages hold as it is."""
+        _write(tmp_path, "a", {"Tide": "Made by the moon."})
+        _write(tmp_path, "b", {"One": "A tide, a wombat.", "Two": "A wombat, a tide."})
+        answer = _ask(_handler(tmp_path), "tide wombat")
+        assert "From `b.zim`" in answer and "One" in answer
+
+    def test_not_when_one_page_is_plainly_about_it(self, tmp_path: Path) -> None:
+        _write(tmp_path, "a", {"Tidal power": "Made by the sea."})
+        _write(tmp_path, "b", {"Synopsis of tidal power": "In short."})
+        answer = _ask(_handler(tmp_path), "tell me about tidal power synopsis")
+        assert "In short" in answer and "From `b.zim`" in answer
+
+    @pytest.mark.parametrize(
+        ("query", "holds"),
+        [
+            ("summary of the whale", "A mammal"),
+            ("summary of whale", "A mammal"),
+            ("summary of guide to whales", "To watch them"),
+        ],
+    )
+    def test_a_page_asked_for_by_nearly_its_name(
+        self, tmp_path: Path, query: str, holds: str
+    ) -> None:
+        _write(tmp_path, "a", {"Whale": "A mammal."})
+        _write(tmp_path, "b", {"Whales, a guide": "To watch them."})
+        assert holds in _ask(_handler(tmp_path), query)
+
+    def test_in_one_archive(self, tmp_path: Path) -> None:
+        path = _write(tmp_path, "a", {"Tidal power": "By the sea.", "Is": "A verb."})
+        handler = _handler(tmp_path)
+        query = "tell me about tidal power synopsis"
+        assert "By the sea" in _ask(handler, query, path)
+        options = {"compact": True, "offset": 3}
+        assert "By the sea" not in str(handler.handle_zim_query(query, path, options))
+        assert "A verb" not in _ask(handler, "tell me about xylophone is", path)
+
+
+class TestAQuestionOfATraveller:
+    def test_goes_to_a_travel_guide(self, tmp_path: Path) -> None:
+        body = "How to get around: the tram. "
+        _write(tmp_path, "a", {"Lisbon": body + "Buy a card."}, Title="Wikivoyage")
+        _write(tmp_path, "b", {"Lisbon": body + "A capital.", "Porto": "Not Lisbon."})
+        handler = _handler(tmp_path)
+        assert "Buy a card" in _ask(handler, "how do I get around Lisbon")
+        assert "Buy a card" in _ask(handler, "getting around Lisbon")
+        assert "From `b.zim`" in _ask(handler, "tell me about Lisbon")
+
+
+class TestABriefing:
+    """What ``synthesize`` puts first."""
+
+    @pytest.mark.parametrize("query", ["polar bears", "black holes", "polar bear"])
+    def test_begins_with_the_page_of_that_name(
+        self, tmp_path: Path, query: str
+    ) -> None:
+        others = {f"Zoo {n}": "Polar bears and black holes. " * 9 for n in range(9)}
+        _write(tmp_path, "a", {**ENCYCLOPEDIA, **others})
+        _write(tmp_path, "b", others)
+        options = {"synthesize": True}
+        found = _handler(tmp_path).handle_zim_query(query, None, options)
+        assert isinstance(found, dict)
+        first = found["citations"][0]["entry_path"]
+        assert first == ("Black_hole" if "black" in query else "Polar_bear")
+
+    def test_does_not_begin_with_a_page_named_after_a_part(
+        self, tmp_path: Path
+    ) -> None:
+        others = {f"Zoo {n}": "Brown bears eat fish. " * 9 for n in range(9)}
+        _write(tmp_path, "a", {**others, "Bear": "A large animal."})
+        options = {"synthesize": True}
+        found = _handler(tmp_path).handle_zim_query("brown bears", None, options)
+        assert isinstance(found, dict)
+        assert found["citations"][0]["entry_path"].startswith("Zoo")
+
+
 class TestWhenTimeRunsOut:
+    def test_the_answer_says_how_far_it_looked(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for name in "abc":
+            _write(tmp_path, name, {"Rowing": "With oars."})
+        handler = _handler(tmp_path)
+        query = "tell me about rowing"
+        assert "best match of 3 archives" in _ask(handler, query)
+        monkeypatch.setattr("openzim_mcp.zim.library._MOST_SECONDS", -1.0)
+        assert "best match of the first 1 of 3" in _ask(_handler(tmp_path), query)
+
     def _asked(self, folder: Path, monkeypatch: pytest.MonkeyPatch, query: str) -> str:
         for name in "abc":
             _write(folder, name, {"Rowing": "With oars.", name * 3: "A page."})

@@ -55,6 +55,10 @@ def _rows() -> List[Tuple[str, str, str, Any]]:
     def poi(lat: float, lon: float, name: str, kind: str) -> None:
         add("poi", lat, lon, name=name, **{"class": kind})
 
+    def station(lat: float, lon: float, name: str) -> None:
+        kinds = {"class": "railway", "subclass": "station"}
+        add("poi", lat, lon, name=name, **kinds)
+
     def street(lat: float, lon: float, name: str) -> None:
         ends = [(lat, lon - 0.002), (lat, lon + 0.002)]
         tags = {"name": name, "class": "minor"}
@@ -95,8 +99,11 @@ def _rows() -> List[Tuple[str, str, str, Any]]:
         name="General Hospital",
         **{"class": "hospital", "subclass": "hospital"},
     )
-    poi(46.503, 15.002, "Elephant and Castle", "railway")
-    poi(46.503, 15.006, "Kings Cross", "railway")
+    station(46.503, 15.002, "Elephant and Castle")
+    station(46.503, 15.006, "Kings Cross")
+    station(46.801, 15.301, "Otherton Halt")
+    poi(46.802, 15.301, "Goods Yard", "industrial")
+    add("poi", 46.5015, 15.0015, **{"class": "bank"})
     poi(46.507, 15.006, "Kāneʻohe Pub", "bar")
     poi(46.507, 15.008, "दिल्ली", "bar")
     for lat, lon in (HARBOUR, VICTORIA, OTHER):
@@ -218,7 +225,8 @@ class TestWhichPlaceIsMeant:
         assert "General Hospital" in answer and "Vaccination" not in answer
 
     def test_the_nearest_is_one(self, ask: Any) -> None:
-        assert "Other places" not in ask("how far is the nearest station from Harbour")
+        answer = ask("how far is the nearest station from Harbour")
+        assert "Elephant and Castle" in answer and "Other places" not in answer
 
     @pytest.mark.parametrize(
         "query",
@@ -235,11 +243,55 @@ class TestWhichPlaceIsMeant:
 
     def test_what_kind_of_place_it_measured(self, ask: Any) -> None:
         answer = ask("how far is Elephant and Castle from Victoria")
-        assert "Elephant and Castle (railway)" in answer
+        assert "Elephant and Castle (station)" in answer
 
     def test_its_namesakes(self, ask: Any) -> None:
         answer = ask("how far is Church Street from Harbour")
         assert "Other places with that name" in answer
+
+    def test_a_number_for_those_that_are_not_listed(self, ask: Any) -> None:
+        few = ask("how far is Church Street from Harbour")
+        assert "more. Ask again" not in few
+        many = ask("how far is Long Street from Harbour")
+        assert re.search(r"; and \d+ more\. Ask again", many)
+
+    def test_between_two_positions(self, ask: Any) -> None:
+        assert "()" not in ask("how far is 46.5, 15.0 from 46.2, 15.3")
+        assert "( " not in ask("how far is 46.5, 15.0 from 46.2, 15.3")
+
+    @pytest.mark.parametrize(
+        ("query", "station"),
+        [
+            ("how far is Harbour from the nearest station", "Elephant and Castle"),
+            ("how far is the nearest station from Harbour", "Elephant and Castle"),
+            ("how far is Goods Yard from the nearest station", "Otherton Halt"),
+            ("how far is the nearest station from Goods Yard", "Otherton Halt"),
+        ],
+    )
+    def test_the_nearest_to_the_other_end(
+        self, ask: Any, query: str, station: str
+    ) -> None:
+        assert station in ask(query)
+
+    def test_a_place_without_a_name(self, ask: Any) -> None:
+        answer = ask("how far is the nearest bank from Harbour")
+        assert "Unnamed bank" in answer
+
+    def test_where_the_only_one_of_a_kind_is(self, ask: Any) -> None:
+        """ "Where is the station" lists them. Which one is not said."""
+        assert ask("where is the station").count("(station)") == 3
+
+    @pytest.mark.parametrize("query", ["what is near Church", "what is near Elephant"])
+    def test_one_word_of_a_name(self, ask: Any, query: str) -> None:
+        answer = ask(query)
+        if "Church" in query:
+            assert "It is part of other names: Church Street" in answer
+        else:
+            assert "Elephant and Castle" in answer and "No place called" not in answer
+
+    def test_nothing_like_it(self, ask: Any) -> None:
+        answer = ask("what is near Xyzzy")
+        assert 'No place called "Xyzzy"' in answer and "other names" not in answer
 
     def test_coordinates_have_no_name(self, ask: Any) -> None:
         answer = ask("where is 46.5, 15.0")
@@ -367,8 +419,8 @@ class TestHowAQuestionIsPut:
 
     def test_the_reading_that_is_on_the_map(self, ask: Any) -> None:
         answer = ask("how far is it between Elephant and Castle and Kings Cross")
-        assert answer.startswith("Kings Cross (railway)")
-        assert "of Elephant and Castle (railway)" in answer
+        assert answer.startswith("Kings Cross (station)")
+        assert "of Elephant and Castle (station)" in answer
 
     @pytest.mark.parametrize(
         ("query", "mode"),
@@ -437,7 +489,59 @@ class TestHowAQuestionIsPut:
         assert "straight line" in str(answer) or "about 1 min" in str(answer)
 
 
+class TestWhatIsNoPosition:
+    @pytest.mark.parametrize(
+        "text",
+        ["95.1, 14.5", "35.8, 200.5", "N35.9N, 14.5E", "35.9 N, 14.5 N", "9" * 5_000],
+    )
+    def test_is_left_to_be_a_name(self, text: str) -> None:
+        assert parse_coordinates(text) is None
+
+    @pytest.mark.parametrize(
+        ("foot", "inch", "degree"), [(0x2019, 0x201D, 0xB0), (0x2032, 0x2033, 0xBA)]
+    )
+    def test_marks_that_look_alike(self, foot: int, inch: int, degree: int) -> None:
+        marks = {"'": chr(foot), '"': chr(inch), "*": chr(degree)}
+        text = "35*53'52.8\"N 14*30'43.2\"E".translate(str.maketrans(marks))
+        assert parse_coordinates(text) == pytest.approx((35.898, 14.512))
+
+
+class TestWhatIsMeantByAnd:
+    def test_may_be_either(self) -> None:
+        question = parse_map_question("directions between A and B and C")
+        assert question and [(r.what, r.place) for r in question.readings] == [
+            ("A", "B and C"),
+            ("A and B", "C"),
+        ]
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "how far is Elephant and Castle from Kings Cross and Bank",
+            "directions from Rum and Coke to Gin and Tonic",
+            "directions between A and B",
+        ],
+    )
+    def test_is_known_where_only_one_reading_is_left(self, query: str) -> None:
+        question = parse_map_question(query)
+        assert question and question.readings == [question]
+
+
 class TestNamesInOtherScripts:
+    @pytest.mark.parametrize(
+        ("marked", "plain"),
+        [
+            ([0x5D9, 0x5B0, 0x5E8, 0x5D5], [0x5D9, 0x5E8, 0x5D5]),
+            ([0x645, 0x64F, 0x62F, 0x646], [0x645, 0x62F, 0x646]),
+            ([0x6F, 0x338], [0x6F]),
+        ],
+    )
+    def test_marks_that_are_mostly_left_out(
+        self, marked: List[int], plain: List[int]
+    ) -> None:
+        """The vowels of Hebrew and Arabic, and a stroke through a letter."""
+        assert fold_name("".join(map(chr, marked))) == "".join(map(chr, plain))
+
     @pytest.mark.parametrize(
         ("name", "typed"),
         [
@@ -506,6 +610,38 @@ class TestWithoutAnIndex:
         monkeypatch.setattr(registry, "RETRY_AFTER_S", 0.0)
         answer = ops.answer_map_question(str(map_zim), "banks near Harbour")
         assert answer and "could not be indexed" not in answer
+
+    def test_labels_that_take_too_long(
+        self, monkeypatch: pytest.MonkeyPatch, map_zim: Path
+    ) -> None:
+        monkeypatch.setattr(registry, "AUTO_INDEX_MAX_BYTES", 10)
+        monkeypatch.setattr("openzim_mcp.map_questions._MOST_SECONDS_FOR_LABELS", -1.0)
+        ops = make_zim_ops(str(map_zim.parent))
+        answer = ops.answer_map_question(str(map_zim), "how far is Goza from Otherton")
+        assert answer and "No place called" in answer
+
+    def test_labels_that_unpack_to_too_much(
+        self, monkeypatch: pytest.MonkeyPatch, map_zim: Path
+    ) -> None:
+        monkeypatch.setattr(registry, "AUTO_INDEX_MAX_BYTES", 10)
+        question = "how far is Goza from Otherton"
+        ops = make_zim_ops(str(map_zim.parent))
+        answer = ops.answer_map_question(str(map_zim), question)
+        assert answer and "Goza (island)" in answer
+        monkeypatch.setattr("openzim_mcp.zim.maps._MAX_UNPACKED_LABELS", 1)
+        answer = ops.answer_map_question(str(map_zim), question)
+        assert not answer or "Goza (island)" not in answer
+
+    def test_a_search_says_that_it_is_missing(
+        self, monkeypatch: pytest.MonkeyPatch, map_zim: Path
+    ) -> None:
+        def broken(archive: Any) -> MapIndex:
+            raise sqlite3.OperationalError("unable to open database file")
+
+        monkeypatch.setattr(MapIndex, "in_memory", broken)
+        ops = make_zim_ops(str(map_zim.parent))
+        text = ops.search_zim_file(str(map_zim), "Church Street")
+        assert "could not be indexed" in text
 
 
 class TestSearch:
