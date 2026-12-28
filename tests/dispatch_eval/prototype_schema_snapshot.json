@@ -65,8 +65,8 @@
     }
   },
   "zim_get": {
-    "bytes": 4155,
-    "description": "Fetch entries from a ZIM archive \u2014 single, batch, binary, or main page.\n\nEXTRACT the right path-shape before calling \u2014 the parameters form four\nmutually-exclusive branches:\n\n  - Single entry, body view (default): pass `entry_path` + optional\n    `view`. Returns the article body for view=\"full\", a short summary\n    for view=\"summary\", a TOC tree for view=\"toc\", a flat section\n    list for view=\"structure\".\n  - Single entry, binary: pass `entry_path` + `binary=True`. Returns\n    raw bytes (image, video, PDF, etc.). `view` is locked to \"full\"\n    in this branch.\n  - Batch: pass `entry_paths` (list of strings) + optional `view`.\n    Returns the same shape as the single-entry body view, per entry.\n  - Main page: pass `main_page=True` (no entry_path). Returns the\n    archive's main page. `view`, `entry_path`, `entry_paths`,\n    `binary` are all forbidden in this branch.\n\nALIASES: callers may say \"get article\", \"fetch\", \"show me <article>\",\n\"summary of <article>\", \"structure of <article>\", \"main page\". Route\nthrough THIS tool with the matching branch.\n\nPARAMETERS:\n  zim_file_path        REQUIRED. The archive containing the entry.\n  entry_path           Single-entry path (string). Mutually exclusive\n                       with entry_paths and main_page.\n  entry_paths          Batch-mode path list. Mutually exclusive with\n                       entry_path, binary, main_page.\n  view                 Body slice when not binary/main_page:\n                       \"full\" (default, full markdown body),\n                       \"summary\" (short snippet),\n                       \"toc\" (heading tree),\n                       \"structure\" (flat section list).\n  binary               Default False. Set True to fetch raw bytes\n                       (single entry only).\n  main_page            Default False. Set True for the archive's\n                       main page (zero-path fetch).\n  max_content_length   Body cap in chars for view=\"full\".\n  content_offset       Char offset into the body for view=\"full\"\n                       (default 0). Used with the truncation footer's\n                       `pass content_offset=N` hint.\n  compact              Default **False** (v2.0). Set True for\n                       small-LLM compaction. v2.5 revisits the default.\n  compact_budget       Named profile (\"tiny\"/\"small\"/\"medium\"/\"large\")\n                       or raw integer char cap when compact=True.\n\nRESPONSE:\n  Branch-dependent dict \u2014 EntryResponse / BatchEntryResponse /\n  EntrySummaryResponse / TableOfContentsResponse /\n  ArticleStructureResponse / BinaryEntryResponse \u2014 or\n  ToolErrorPayload on invalid combinations\n  (`invalid_path_combination`).\n\nERRORS:\n  Invalid branch combinations return structured\n  `invalid_path_combination` with a hint naming the conflict.\n  Defense-in-depth: even if a small model flattens the wire-schema\n  oneOf and sends an impossible payload, the handler rejects it\n  cleanly.\n",
+    "bytes": 3950,
+    "description": "Fetch entries from a ZIM archive \u2014 single, batch, binary, or main page.\n\nEXTRACT the right path-shape before calling \u2014 the parameters form four\nmutually-exclusive branches:\n\n- Single entry, body view (default): pass `entry_path` + optional\n    `view`. Returns the article body for view=\"full\", a short summary\n    for view=\"summary\", a TOC tree for view=\"toc\", a flat section\n    list for view=\"structure\".\n- Single entry, binary: pass `entry_path` + `binary=True`. Returns\n    raw bytes (image, video, PDF, etc.). `view` is locked to \"full\"\n    in this branch.\n- Batch: pass `entry_paths` (up to 50 strings). Returns each entry's\n    clean body, first page only; non-full `view` / `content_offset`\n    return `invalid_path_combination`.\n- Main page: pass `main_page=True` (no entry_path). Returns the\n    archive's main page. `view` is locked to \"full\"; `entry_path`,\n    `entry_paths`, `binary` are forbidden.\n\nALIASES: callers may say \"get article\", \"fetch\", \"show me <article>\",\n\"summary of <article>\", \"structure of <article>\", \"main page\". Route\nthrough THIS tool with the matching branch.\n\nPARAMETERS:\n  zim_file_path        REQUIRED. The archive containing the entry.\n  entry_path           Single-entry path (string). Mutually exclusive\n                       with entry_paths and main_page.\n  entry_paths          Batch-mode path list. Mutually exclusive with\n                       entry_path, binary, main_page.\n  view                 Body slice when not binary/main_page:\n                       \"full\" (default, full markdown body),\n                       \"summary\" (short snippet),\n                       \"toc\" (heading tree),\n                       \"structure\" (flat section list).\n  binary               Default False. Set True to fetch raw bytes\n                       (single entry only).\n  main_page            Default False. Set True for the archive's\n                       main page (zero-path fetch).\n  max_content_length   Char cap for view=\"full\" (default 100,000); with\n                       `binary=True` caps fetched bytes (default 10MB, max\n                       25MB; oversize returns metadata + `truncated: true`).\n  content_offset       Char offset into the body for view=\"full\"\n                       (default 0). Used with the truncation footer's\n                       `pass content_offset=N` hint. Single-entry only.\n  compact              Default **False**. Set True for small-LLM\n                       compaction. (`zim_query` defaults it True.)\n\nRESPONSE:\n  Branch-dependent dict \u2014 EntryResponse / BatchEntryResponse /\n  EntrySummaryResponse / TableOfContentsResponse /\n  ArticleStructureResponse / BinaryEntryResponse \u2014 or\n  ToolErrorPayload on invalid combinations\n  (`invalid_path_combination`).\n\nERRORS:\n  Invalid branch combinations return structured\n  `invalid_path_combination`; `message` names the conflict.\n",
     "inputSchema": {
       "properties": {
         "binary": {
@@ -78,21 +78,6 @@
           "default": false,
           "title": "Compact",
           "type": "boolean"
-        },
-        "compact_budget": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Compact Budget"
         },
         "content_offset": {
           "default": 0,
@@ -167,8 +152,8 @@
     }
   },
   "zim_get_section": {
-    "bytes": 2151,
-    "description": "Fetch one named section of an article \u2014 by `section_id` (from the\nTOC), with optional subsection inclusion.\n\nEXTRACT the section id before calling \u2014 `zim_get(view=\"toc\")` lists\nthem if the caller didn't supply one.\n\nALIASES: callers may say \"section <X> of <article>\", \"show me the\n<X> section\", \"<article> section <X>\". Route through THIS tool.\n\nPARAMETERS:\n  zim_file_path        REQUIRED. The archive containing the article.\n  entry_path           REQUIRED. The article whose section to fetch.\n  section_id           REQUIRED. The TOC id (e.g. \"History\").\n  max_chars            Optional char cap on the section body.\n  include_subsections  Default True: include nested subsections.\n                       False: stop at the next heading of any level.\n  compact              Default True: oversized tables become\n                       placeholders and link markup is stripped (the\n                       zim_get compact=True shape). False: raw body\n                       with full tables and links.\n  compact_budget       Named profile or integer char cap. Inert.\n\nRESPONSE:\n  GetSectionResponse \u2014 section body markdown, metadata, and any\n  nested subsections.\n\nERRORS:\n  Unknown section_id \u2192 ToolErrorPayload with `available_section_ids`\n  (not a `hint`) and `closest_match`. Missing entry \u2192 `entry_not_found`.\n",
+    "bytes": 1963,
+    "description": "Fetch one named section of an article \u2014 by `section_id` (from the\nTOC), with optional subsection inclusion.\n\nEXTRACT the section id before calling \u2014 `zim_get(view=\"toc\")` lists\nthem if the caller didn't supply one.\n\nALIASES: callers may say \"section <X> of <article>\", \"show me the\n<X> section\", \"<article> section <X>\". Route through THIS tool.\n\nPARAMETERS:\n  zim_file_path        REQUIRED. The archive containing the article.\n  entry_path           REQUIRED. The article whose section to fetch.\n  section_id           REQUIRED. The TOC id (e.g. \"History\").\n  max_chars            Optional char cap on the section body.\n  include_subsections  Default True: include nested subsections.\n                       False: stop at the next heading of any level.\n  compact              Default True: oversized tables become\n                       placeholders and link markup is stripped (the\n                       zim_get compact=True shape). False: raw body\n                       with full tables and links.\n\nRESPONSE:\n  GetSectionResponse \u2014 section body markdown, metadata, and any\n  nested subsections.\n\nERRORS:\n  Unknown section_id \u2192 `section_not_found` with `available_sections`\n  (id + title); `closest_match` only if close. Missing entry \u2192\n  `entry_not_found`.\n",
     "inputSchema": {
       "properties": {
         "zim_file_path": {
@@ -204,21 +189,6 @@
           "default": true,
           "title": "Compact",
           "type": "boolean"
-        },
-        "compact_budget": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Compact Budget"
         }
       },
       "required": [
@@ -441,8 +411,8 @@
     }
   },
   "zim_search": {
-    "bytes": 4110,
-    "description": "Search a ZIM archive \u2014 three modes, one tool.\n\nEXTRACT the search intent before calling. Pick the `mode` that matches\nwhat the user actually needs; the wrong mode silently returns the\nwrong shape of results.\n\nMODES (pass one as `mode`):\n  - \"fulltext\" (default) \u2014 Xapian BM25 search with optional\n    `namespace` / `content_type` filters. Use for queries with\n    multiple keywords (\"history of Rome\", \"Tesla electricity\") or\n    when the caller wants snippets, not just titles. Cross-archive\n    via `cross_file=True`.\n  - \"title\" \u2014 Exact / typo-tolerant title lookup. Returns titles\n    matching the query (case ladder + suggestion expansion +\n    Levenshtein-1). Use when the caller knows the article name and\n    wants to confirm it exists or find near matches (\"find article\n    titled Detroit\"). Single-archive applies Z3/Z4/OPP-1 promotion;\n    cross-archive (`cross_file=True`) returns raw matches without\n    promotion (promotion is per-archive).\n  - \"suggest\" \u2014 Prefix autocomplete via libzim SuggestionSearcher.\n    Returns title candidates only \u2014 no snippets, no body. Use for\n    typeahead-style completion (\"prefix `Det`\"). Does NOT support\n    `cross_file=True` (libzim's SuggestionSearcher is per-archive).\n\nALIASES: callers may say \"search\", \"find\", \"lookup\", or \"autocomplete\".\nAll route through THIS tool \u2014 pick the matching `mode`.\n\nPARAMETERS:\n  query        REQUIRED. The user's search query.\n  mode         One of {\"fulltext\", \"title\", \"suggest\"}. Default\n               \"fulltext\".\n  zim_file_path Optional. Omit for auto-selection of the single\n               loaded archive, or use `cross_file=True` for\n               multi-archive fan-out.\n  cross_file   Default False. Set True to fan out across every\n               loaded archive (modes \"fulltext\" and \"title\" only;\n               \"suggest\" rejects this with `invalid_combination`).\n  namespace    Only valid in mode=\"fulltext\". Restricts search to\n               one ZIM namespace letter (e.g. \"C\" for content).\n               Silently ignored in other modes.\n  content_type Only valid in mode=\"fulltext\". Restricts search to\n               one MIME bucket (e.g. \"text/html\").\n  limit        Maximum results to return (default depends on mode).\n  offset       Pagination offset (default 0).\n  cursor       Phase B cursor pagination handle; overrides `offset`\n               when set.\n\nRESPONSE:\n  Search-shape dict with `results` array. Each result carries\n  `entry_path`, `title`, and (mode-dependent) `snippet`. The\n  `_meta` envelope on title-mode results sets `promotion_applied`\n  to True when the wired Criterion-C path hoisted a Z3/Z4/OPP-1\n  candidate; False with a `hint` when cross-archive blocked the\n  promotion pass.\n\nERRORS:\n  Returns a ToolErrorPayload on:\n    - mode=\"suggest\" with cross_file=True (`invalid_combination`)\n    - non-positive limit, negative offset (`invalid_limit`,\n      `invalid_offset`)\n    - missing archive when zim_file_path is required but cross_file\n      is False and auto-selection fails\n",
+    "bytes": 4144,
+    "description": "Search a ZIM archive \u2014 three modes, one tool.\n\nEXTRACT the search intent before calling. Pick the `mode` that matches\nwhat the user actually needs; the wrong mode silently returns the\nwrong shape of results.\n\nMODES (pass one as `mode`):\n\n- \"fulltext\" (default) \u2014 Xapian BM25 search with optional\n    `namespace` / `content_type` filters. Use for queries with\n    multiple keywords (\"history of Rome\", \"Tesla electricity\") or\n    when the caller wants snippets, not just titles. Cross-archive\n    via `cross_file=True`.\n- \"title\" \u2014 Exact / typo-tolerant title lookup. Returns titles\n    matching the query (case ladder + suggestion expansion +\n    Levenshtein-1). Use when the caller knows the article name and\n    wants to confirm it exists or find near matches (\"find article\n    titled Detroit\"). Single-archive hoists the canonical match;\n    cross-archive (`cross_file=True`) returns raw matches\n    (promotion is per-archive).\n- \"suggest\" \u2014 Prefix autocomplete via libzim SuggestionSearcher.\n    Returns title candidates only \u2014 no snippets, no body. Use for\n    typeahead-style completion (\"prefix `Det`\"). Does NOT support\n    `cross_file=True` (per-archive).\n\nALIASES: callers may say \"search\", \"find\", \"lookup\", or \"autocomplete\".\nAll route through THIS tool \u2014 pick the matching `mode`.\n\nPARAMETERS:\n  query        REQUIRED. Plain terms, all AND-ed (drop one to widen);\n               AND/OR/NOT, quotes and wildcards are not parsed\n               (matched as literal words).\n  mode         One of {\"fulltext\", \"title\", \"suggest\"}. Default\n               \"fulltext\".\n  zim_file_path Optional. Omit to auto-select the single loaded\n               archive, or use `cross_file=True` to fan out.\n  cross_file   Default False. Set True to fan out across every\n               loaded archive (modes \"fulltext\" and \"title\" only;\n               \"suggest\" rejects this with `invalid_combination`).\n  namespace    Only valid in mode=\"fulltext\". Restricts search to\n               one ZIM namespace letter (e.g. \"C\" for content).\n               Rejected in title/suggest modes.\n  content_type Only valid in mode=\"fulltext\". Restricts search to\n               one MIME bucket (e.g. \"text/html\").\n  limit        Max results; cap 50 title/suggest/cross_file, 100 filtered, else 1000.\n  offset       Pagination offset (default 0); single-archive\n               fulltext only. Next page: offset +\n               page_info.source_consumed (else returned_count).\n\nRESPONSE:\n  fulltext rows carry `path`, `title`, `snippet`; title rows carry\n  `path`, `title`, `score` \u2014 pass `path` as `entry_path` to\n  `zim_get`. cross_file=True nests hits under\n  `results[].result.results`. suggest items are `{text, path, type}`.\n  Title-mode `_meta.promotion_applied` is True when a candidate was\n  hoisted; False with a `hint` when cross-archive blocked it.\n\nERRORS:\n  Returns a ToolErrorPayload on:\n    - mode=\"suggest\" with cross_file=True (`invalid_combination`)\n    - limit out of range, negative offset (`invalid_limit`,\n      `invalid_offset`)\n    - missing archive when zim_file_path is required but cross_file\n      is False and auto-selection fails\n",
     "inputSchema": {
       "properties": {
         "content_type": {
@@ -461,18 +431,6 @@
           "default": false,
           "title": "Cross File",
           "type": "boolean"
-        },
-        "cursor": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Cursor"
         },
         "limit": {
           "anyOf": [

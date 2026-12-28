@@ -319,6 +319,15 @@ def error_result(payload: dict) -> CallToolResult:
 _RESERVED_ARGUMENT_KEYS = frozenset({"_meta"})
 
 
+# Arguments a major version dropped, with what does the job instead. Kept apart
+# from the typo repair, which would answer ``compact_budget`` with ``compact``.
+_REMOVED_ARGUMENTS = {
+    ("zim_search", "cursor"): "offset",
+    ("zim_get", "compact_budget"): "max_content_length",
+    ("zim_get_section", "compact_budget"): "max_chars",
+}
+
+
 def _unknown_argument_error(
     tool: Any, name: str, arguments: dict[str, Any]
 ) -> dict | None:
@@ -365,12 +374,21 @@ def _unknown_argument_error(
     for prop in declared:
         folded.setdefault(prop.casefold(), prop)
     closest: dict[str, str] = {}
+    notes: list[str] = []
     for key in unknown:
+        instead = _REMOVED_ARGUMENTS.get((name, key))
+        if instead is not None:
+            notes.append(
+                f"`{key}` never had any effect here and was removed in 4.0.0: "
+                f"use `{instead}`."
+            )
+            continue
         match = difflib.get_close_matches(key.casefold(), list(folded), n=1, cutoff=0.6)
         if match:
             closest[key] = folded[match[0]]
 
-    hint = " ".join(f"Did you mean {v!r} instead of {k!r}?" for k, v in closest.items())
+    notes += [f"Did you mean {v!r} instead of {k!r}?" for k, v in closest.items()]
+    hint = " ".join(notes)
     accepted = sorted(declared)
     extras: dict[str, Any] = {
         "unknown_arguments": unknown,

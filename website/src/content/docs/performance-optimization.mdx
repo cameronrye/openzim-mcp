@@ -102,7 +102,7 @@ Per-entry success/failure means an LLM can request many candidates without all-o
 
 ## Search pagination
 
-`zim_search` paginates with `offset` — it rejects a non-empty `cursor` with an `invalid_combination` error and nulls `next_cursor` in its responses:
+`zim_search` paginates with `offset`. It takes no `cursor`, and `next_cursor` is always `null` in its responses:
 
 ```python
 # Page 1

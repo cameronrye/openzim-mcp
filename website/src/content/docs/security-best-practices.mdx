@@ -68,7 +68,7 @@ The caps that tool arguments actually hit are:
 
 Numeric ranges (limit/offset/cursor) are validated per tool — bounds documented in the [API reference](/openzim-mcp/docs/api-reference/). A `max_content_length` passed to a tool call only has to be ≥1; the ≥100 floor applies to the `content.max_content_length` **config field**, not to the per-call argument.
 
-Two things this section used to claim that are not true, and are worth knowing if you built on them: `zim_health` takes a single parameter, `zim_file_path` — there is no `name_filter` argument to sanitize, and the internal `name_filter` used by the archive layer is never passed through `sanitize_input`. And `zim_search` does not validate cursors against a query: it **rejects every non-empty cursor** with `invalid_combination` and never issues one. Cursor-context validation belongs to `zim_browse` and `zim_links`, which raise `cursor_context_mismatch` when a cursor is replayed against different arguments.
+Two things this section used to claim that are not true, and are worth knowing if you built on them: `zim_health` takes a single parameter, `zim_file_path` — there is no `name_filter` argument to sanitize, and the internal `name_filter` used by the archive layer is never passed through `sanitize_input`. And `zim_search` does not validate cursors against a query: it takes none and never issues one. Cursor-context validation belongs to `zim_browse` and `zim_links`, which raise `cursor_context_mismatch` when a cursor is replayed against different arguments.
 
 ## HTTP transport security
 
