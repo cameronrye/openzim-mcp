@@ -15,6 +15,7 @@ import pytest
 from bs4 import BeautifulSoup
 
 from openzim_mcp.content_processor import ContentProcessor, select_main_content
+from openzim_mcp.site_furniture import strip_site_furniture
 from tests.conftest_v2_fixtures import make_zim_ops
 from tests.test_whole_library_details import _write
 
@@ -283,10 +284,10 @@ _PAGES = {
 
 
 @pytest.mark.parametrize("kind", _PAGES)
-@pytest.mark.parametrize("marked", ["div", "main"])
-def test_a_large_page_is_not_slowed_down(kind: str, marked: str) -> None:
-    html = f"<body><{marked}>{_PAGES[kind]}{_PROSE}</{marked}></body>"
+@pytest.mark.parametrize("whole_page", [True, False])
+def test_a_large_page_is_not_slowed_down(kind: str, whole_page: bool) -> None:
+    html = f"<body><div>{_PAGES[kind]}{_PROSE}</div></body>"
     soup = BeautifulSoup(html, "html.parser")
     started = time.perf_counter()
-    select_main_content(soup)
+    strip_site_furniture(soup, whole_page=whole_page)
     assert time.perf_counter() - started < 3
