@@ -8,7 +8,7 @@ mutually-exclusive branches:
     for view="summary", a TOC tree for view="toc", a flat section
     list for view="structure".
 - Single entry, binary: pass `entry_path` + `binary=True`. Returns
-    raw bytes (image, video, PDF, etc.). `view` is locked to "full"
+    raw bytes (image, video, zip, etc.). `view` is locked to "full"
     in this branch.
 - Batch: pass `entry_paths` (up to 50 strings). Returns each entry's
     clean body, first page only; non-full `view` / `content_offset`

@@ -147,10 +147,10 @@ def test_browse_namespace_skips_zim_static_assets(tmp_path, monkeypatch) -> None
 
 
 def test_browse_hides_all_non_article_assets(tmp_path, monkeypatch) -> None:
-    """Broad scope: EVERY non-article asset (js/png/pdf/font/css/media) is
+    """Broad scope: EVERY non-article asset (js/png/font/css/media) is
     dropped from C browse, not only ``_zim_static/``. Article-like entries —
     including ``.html`` / ``.htm``, which the predicate treats as articles —
-    survive.
+    survive, and so does a PDF, which reads as a page.
     """
     entries = [
         "_zim_static/wombat.js",
@@ -162,8 +162,7 @@ def test_browse_hides_all_non_article_assets(tmp_path, monkeypatch) -> None:
     ops = _ops(tmp_path, monkeypatch, entries=entries)
     resp = ops.browse_namespace_data(str(tmp_path / "x.zim"), "C", limit=10)
     paths = [r["path"] for r in resp["results"]]
-    assert paths == ["Apple", "About.html"]
-    assert not any(p.endswith((".js", ".png", ".pdf")) for p in paths)
+    assert paths == ["Apple", "handouts/diabetes.pdf", "About.html"]
 
 
 def test_browse_signals_assets_filtered(tmp_path, monkeypatch) -> None:

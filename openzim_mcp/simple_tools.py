@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union, cast
 import openzim_mcp.zim_operations as _zim_ops_mod
 
 from . import compact_renderers, recovery_advice
+from .app_pages import served_as
 from .article_body import _ArticleBodyMixin
 from .chain_detection import _ChainMixin
 from .compact_format import _CompactFormatMixin
@@ -2709,7 +2710,7 @@ class SimpleToolsHandler(
             content_type = ""
             if isinstance(structure, dict):
                 content_type = str(structure.get("content_type") or "")
-            if content_type and not content_type.startswith("text/html"):
+            if content_type and not served_as(content_type).startswith("text/html"):
                 binary_hint = recovery_advice.fetch_binary(
                     self.zim_operations.config.tool_mode
                 )

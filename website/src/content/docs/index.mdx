@@ -24,6 +24,7 @@ OpenZIM MCP provides **intelligent, structured access** that LLMs need:
 - **Batch retrieval** — `zim_get(entry_paths=[...])` fetches up to 50 entries in one call with per-entry success/error reporting.
 - **MCP prompts** — pre-built workflows (`/research`, `/summarize`, `/explore`) orchestrate multi-step ZIM operations.
 - **MCP resources** — `zim://files`, `zim://{name}`, `zim://{name}/entry/{path}` integrate with MCP-aware client browsers and `@`-mention pickers; open a `subscriptions/listen` stream for live change notifications.
+- **PDFs as text** — a PDF inside an archive reads like any other page, with a heading for each of its pages.
 - **Binary content** — `zim_get(binary=True)` extracts PDFs, images, and other embedded media for multi-agent workflows.
 
 ### Operations & Security
