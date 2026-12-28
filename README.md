@@ -70,7 +70,14 @@ curl -fsSL -o ~/zim-files/wikipedia_en_climate_change_mini_2024-06.zim \
   https://raw.githubusercontent.com/openzim/zim-testing-suite/main/data/withns/wikipedia_en_climate_change_mini_2024-06.zim
 ```
 
-`~/zim-files` is the directory every example below points the server at — the server expands `~` itself, so it works from a shell and from a client config file alike. For full archives — Wikipedia, Wiktionary, Stack Exchange and the rest, ranging from a few hundred MB to tens of GB — browse [browse.library.kiwix.org](https://browse.library.kiwix.org/) and save the `.zim` into the same directory. More detail, including checksums and a Windows PowerShell equivalent: [Quick start](https://cameronrye.github.io/openzim-mcp/docs/quick-start/).
+`~/zim-files` is the directory every example below points the server at — the server expands `~` itself, so it works from a shell and from a client config file alike. For full archives — Wikipedia, Wiktionary, Stack Exchange and the rest, ranging from a few hundred MB to tens of GB — look in the catalogue of the [Kiwix Library](https://browse.library.kiwix.org/) and download what you like:
+
+```bash
+openzim-mcp find python docs
+openzim-mcp download devdocs_en_python --to ~/zim-files
+```
+
+A download can be stopped and resumed, and is checked against Kiwix's checksum. More detail, including checksums and a Windows PowerShell equivalent: [Quick start](https://cameronrye.github.io/openzim-mcp/docs/quick-start/).
 
 ### Registry & one-click install
 

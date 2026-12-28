@@ -1438,6 +1438,7 @@ source = { editable = "." }
 dependencies = [
     { name = "beautifulsoup4" },
     { name = "html2text" },
+    { name = "httpx2" },
     { name = "libzim" },
     { name = "markdown-it-py" },
     { name = "mcp", extra = ["cli"] },
@@ -1476,6 +1477,7 @@ requires-dist = [
     { name = "beautifulsoup4", specifier = ">=4.14.3,<5.0" },
     { name = "fastembed", marker = "extra == 'reranker'", specifier = ">=0.4.0,<1.0" },
     { name = "html2text", specifier = ">=2025.4.15,<2027.0" },
+    { name = "httpx2", specifier = ">=2.10.0,<3.0" },
     { name = "libzim", specifier = ">=3.9.0,<4.0" },
     { name = "markdown-it-py", specifier = ">=4.0,<5.0" },
     { name = "mcp", extras = ["cli"], specifier = ">=2.4.0,<2.5" },

@@ -52,7 +52,14 @@ This archive uses the older namespace scheme, so its entry paths read `A/Climate
 
 ### Option B: a bigger archive from the Kiwix library
 
-For anything past a first run, browse [browse.library.kiwix.org](https://browse.library.kiwix.org/) — Wikipedia, Wiktionary, Stack Exchange and more — and save the `.zim` into the same `~/zim-files` directory. "Wikipedia English Top 100" (~300 MB) is a reasonable second archive.
+For anything past a first run, there is the Kiwix Library: Wikipedia, Wiktionary, Stack Exchange and more. Look for something, then download it by its name into the same directory:
+
+```bash
+openzim-mcp find python docs
+openzim-mcp download devdocs_en_python --to ~/zim-files
+```
+
+A download can be stopped and resumed, and is checked against Kiwix's checksum. See the [CLI reference](/openzim-mcp/docs/cli-reference/#openzim-mcp-find--look-for-archives). You can also browse [browse.library.kiwix.org](https://browse.library.kiwix.org/) and save the `.zim` yourself.
 
 ### Option C: the project's test corpus (development)
 

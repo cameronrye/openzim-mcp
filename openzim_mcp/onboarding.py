@@ -148,7 +148,8 @@ def acquisition_hint_line() -> str:
     sends people to says the same thing as the listing beside it.
     """
     return (
-        f"Browse {KIWIX_LIBRARY_URL} for full archives, or get a "
+        f"Browse {KIWIX_LIBRARY_URL} for full archives, look for one with "
+        "`openzim-mcp find` and get it with `openzim-mcp download`, or get a "
         f"{STARTER_ARCHIVE_SIZE} starter archive with: {STARTER_ARCHIVE_COMMAND}"
     )
 
@@ -192,6 +193,8 @@ def acquisition_hint_markdown() -> str:
         "**Get an archive:**\n"
         f"- Browse [{KIWIX_LIBRARY_HOST}]({KIWIX_LIBRARY_URL}) for full "
         "archives (Wikipedia, Wiktionary, Stack Exchange, …)\n"
+        "- Or look for one in a terminal, such as `openzim-mcp find medicine`, "
+        "and get it with `openzim-mcp download`\n"
         f"- Or start with a {STARTER_ARCHIVE_SIZE} sample:\n"
         f"  `{STARTER_ARCHIVE_COMMAND}`\n"
         f"- Then point the server at `{STARTER_ARCHIVE_DIR}` "
