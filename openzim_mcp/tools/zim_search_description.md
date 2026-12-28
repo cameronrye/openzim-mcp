@@ -27,9 +27,9 @@ ALIASES: callers may say "search", "find", "lookup", or "autocomplete".
 All route through THIS tool — pick the matching `mode`.
 
 PARAMETERS:
-  query        REQUIRED. Plain terms, all AND-ed (drop one to widen);
+  query        REQUIRED. Terms or questions, all AND-ed (drop one to widen);
                AND/OR/NOT, quotes and wildcards are not parsed
-               (matched as literal words).
+               (matched literally).
   mode         One of {"fulltext", "title", "suggest"}. Default
                "fulltext".
   zim_file_path Optional. Omit to auto-select the single loaded

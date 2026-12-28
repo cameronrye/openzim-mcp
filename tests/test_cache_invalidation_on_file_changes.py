@@ -146,22 +146,22 @@ _CONTENT_CACHE_CASES = [
     (
         # An explicit limit is passed so the key is not affected by the
         # ``limit is None -> default_search_limit`` resolution these methods do.
-        "search_v2c",
+        "search_v2d",
         lambda zo, p: zo.search_zim_file_data(p, "test", 5, 0),
-        lambda vp: f"search_v2c:{vp}:test:5:0",
-        lambda vp, tok: f"search_v2c:{vp}:{tok}:test:5:0",
+        lambda vp: f"search_v2d:{vp}:test:5:0",
+        lambda vp, tok: f"search_v2d:{vp}:{tok}:test:5:0",
     ),
     (
-        "search_filtered:v1b",
+        "search_filtered:v1c",
         lambda zo, p: zo.search_with_filters(p, "test", limit=5),
-        lambda vp: f"search_filtered:v1b:{vp}:test:None:None:5:0:dq=",
-        lambda vp, tok: f"search_filtered:v1b:{vp}:{tok}:test:None:None:5:0:dq=",
+        lambda vp: f"search_filtered:v1c:{vp}:test:None:None:5:0:dq=",
+        lambda vp, tok: f"search_filtered:v1c:{vp}:{tok}:test:None:None:5:0:dq=",
     ),
     (
-        "search_filtered_v2c",
+        "search_filtered_v2d",
         lambda zo, p: zo.search_with_filters_data(p, "test", limit=5),
-        lambda vp: f"search_filtered_v2c:{vp}:test:None:None:5:0",
-        lambda vp, tok: f"search_filtered_v2c:{vp}:{tok}:test:None:None:5:0",
+        lambda vp: f"search_filtered_v2d:{vp}:test:None:None:5:0",
+        lambda vp, tok: f"search_filtered_v2d:{vp}:{tok}:test:None:None:5:0",
     ),
     (
         "suggestions_data",
