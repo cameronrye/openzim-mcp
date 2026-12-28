@@ -308,6 +308,33 @@ class SimpleToolsHandler(
         # reintroduces an off-by-one in the other direction.
         return original_query[idx : idx + len(needle)]
 
+    def _restore_typed_addresses(
+        self, query: str, zim_file_path: str, params: Any
+    ) -> None:
+        """Give an address back the capitals it was typed with.
+
+        The parser reads a question in lower case and can tell only some
+        addresses from prose by their shape (``A/Berlin``). This asks the
+        archive, so ``index/loops-p6RR`` and ``Icelandic Primer.5424``, which
+        a page printed a moment ago, open too. Changes ``params`` in place.
+        """
+        path = params.get("entry_path") if isinstance(params, dict) else None
+        if not isinstance(path, str):
+            return
+        typed = self._recase_from_original(path, query)
+        if typed == path:
+            return
+        validator = self.zim_operations.path_validator
+        try:
+            validated = validator.validate_path(zim_file_path)
+            validated = validator.validate_zim_file(validated)
+            with _zim_ops_mod.zim_archive(validated) as archive:
+                if archive.has_entry_by_path(typed):
+                    params["entry_path"] = typed
+        except Exception as e:
+            # The handler opens the archive too, and reports what is wrong.
+            logger.debug("could not look up a typed address: %s", e)
+
     def _probe_archive_path(self, zim_file_path: Optional[str]) -> Optional[str]:
         """Post-b1 P1-D1: resolve the archive the query-rewrite title
         probe should consult.
@@ -955,6 +982,8 @@ class SimpleToolsHandler(
             if multi_entity_warning is not None:
                 self._track("multi_entity_chain_rejected")
                 return multi_entity_warning
+
+            self._restore_typed_addresses(query, zim_file_path, params)
 
             handler = self._INTENT_HANDLERS.get(
                 intent, SimpleToolsHandler._handle_search

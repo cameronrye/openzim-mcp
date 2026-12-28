@@ -22,6 +22,7 @@ from itertools import groupby
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, cast
 
+from openzim_mcp.app_pages import full_page
 from openzim_mcp.tool_schemas import (
     EntryBundle,
     InfoboxData,
@@ -116,7 +117,10 @@ _BUNDLE_KEY_PREFIX = "bundle:v2h"
 # the first.
 # A full filtered page whose remaining candidates are all twins now reports
 # done.
-_RENDER_EPOCH = "r5"
+#
+# r5 -> r6: talks, videos and books are cached with the content that is stored
+# beside their page, and a subtitle file is cached as text.
+_RENDER_EPOCH = "r6"
 
 
 def archive_stat_token(validated_path: Any) -> str:
@@ -273,7 +277,6 @@ def _resolve_entry_html(
     item = entry.get_item()
     title = entry.title or "Untitled"
     mime = item.mimetype or ""
-    html = bytes(item.content).decode("utf-8", errors="replace")
     # get_item() transparently follows redirects; item.path is the path of
     # the entry actually SERVED, and is what the relative hrefs in `html`
     # are relative to. For non-redirects it equals entry_path. The
@@ -283,6 +286,8 @@ def _resolve_entry_html(
     # this must not branch on it).
     served = getattr(item, "path", None)
     resolved_path = served if isinstance(served, str) and served else entry_path
+    raw = full_page(archive, resolved_path, mime, bytes(item.content))
+    html = raw.decode("utf-8", errors="replace")
     if resolved_path != entry_path:
         # v3.3.1 field report (fid 90). ``get_item()`` follows the redirect,
         # so ``resolved_path`` names the article actually served — but

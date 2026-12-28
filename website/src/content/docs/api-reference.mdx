@@ -454,6 +454,17 @@ zim_get_section(
 | `compact` | Default `True` (compact rendering — `[Table N: …]` placeholders instead of full tables). Since v2.4.0, `compact=False` returns the true raw section body with full tables |
 | `compact_budget` | **Inert on this tool** — declared but never forwarded. Only `zim_query` honors it |
 
+**Talks, videos and books.** Some archives are small web apps, where the page itself is only a title and a script. OpenZIM MCP fills such a page in from the files stored beside it, for every tool that reads pages:
+
+| Archive | What the page holds |
+|---|---|
+| TED | The talk's title and description in one language, then a `Transcript` section with a time on each paragraph |
+| YouTube | Channel, date and length, the description, the chapters, and the transcript when the video has subtitles |
+| Project Gutenberg | Author, summary, and the path of the book's full text |
+| Any page with a video that has subtitles | The page as it is, with the transcript added |
+
+The transcript is in the archive's main language, or English when that is missing. The page names the other languages and gives the path of one, such as `videos/2157/subs/subs_ar.vtt`, which reads as plain text. The front pages of the first three list their talks, videos or most popular books, up to 100. What was said in a video is not part of the archive's search index, so search for a talk by its title or description.
+
 **Returns:** `{entry_path, title, section_id, section_title, level, parent_id, content_markdown, char_count, word_count, truncated, _meta}` — the section body plus its heading metadata, with a `narrow_widened_to_first_child` flag added when `include_subsections=False` had to widen into the first child. There are no next/previous-section keys; walk the outline from `zim_get(view="toc")` instead.
 
 ---
