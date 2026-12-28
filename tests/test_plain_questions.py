@@ -50,6 +50,11 @@ class TestATopicIsNotACommand:
             "linear search vs binary search",
             "search party",
             "grid search hyperparameters",
+            "job search advice",
+            "hill climbing search",
+            "guide to job search",
+            "look and feel",
+            "strategy: search trees",
             "section 8 housing",
             "section 8 housing in California",
             "Section 21 notice",
@@ -91,6 +96,27 @@ class TestACommandStillIs:
             "do a search for cats",
             "run a quick search for cats",
             "perform a full text search for cats",
+            "do a quick search on cats",
+            "run a search about cats",
+            "could you help find cats",
+            "can u find cats",
+            "who can find cats",
+            "Claude, search for cats",
+            "assistant: find cats",
+            "hello, find cats",
+            "hey there, search cats",
+            "ok google search cats",
+            "quickly search for cats",
+            "quick search for cats",
+            "thanks, now search for cats",
+            "first, look for cats",
+            "search: cats",
+            "search for: cats",
+            "- search for cats",
+            "1. search for cats",
+            "2) find cats",
+            "* find cats",
+            "(search for cats",
         ],
     )
     def test_only_what_is_wanted_is_kept(self, query: str) -> None:
@@ -104,6 +130,10 @@ class TestACommandStillIs:
             ("what archives are there?", "list_files", {}),
             ("which zim files are loaded", "list_files", {}),
             ("list the files available", "list_files", {}),
+            ("what files do you have", "list_files", {}),
+            ("which archives can I search?", "list_files", {}),
+            ("which files are there", "list_files", {}),
+            ("what archives do I have", "list_files", {}),
             ("list the namespaces", "list_namespaces", {}),
             ("show me all namespaces", "list_namespaces", {}),
             ("show homepage", "main_page", {}),
@@ -147,6 +177,12 @@ class TestACommandStillIs:
             "contents of the stomach",
             "namespace collision",
             "information theory",
+            "which files are ignored by git",
+            "which files do I commit",
+            "which files are needed for a python package",
+            "what files are in a wheel",
+            "what files do I need to commit",
+            "which archives are kept in Rome",
         ],
     )
     def test_not_a_request_about_the_archive(self, query: str) -> None:
@@ -178,6 +214,83 @@ class TestACommandStillIs:
         assert (got, found["entry_path"]) == ("structure", "berlin")
 
 
+class TestAskingAboutSomething:
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "what do you know about cats",
+            "what do you know about cats?",
+            "do you have anything on cats",
+            "Do you have any information about cats?",
+            "any info on cats?",
+            "I'd like to know about cats",
+            "I would like to learn more about cats.",
+            "i want to know everything about cats",
+            "Please help me find information about cats.",
+            "I need an article on cats",
+            "get me the article on cats",
+            "is there an article about cats",
+            "do you have any articles about cats",
+            "is there anything on cats",
+            "can you tell me more about cats",
+            "tell me something about cats",
+            "give me some facts about cats",
+            "I need to read up on cats",
+            "hi, can u give me info on cats",
+            "I'm curious about cats",
+            "I am interested in cats",
+            "find out about cats",
+            "help me understand cats",
+            "teach me about cats",
+            "show me cats",
+            "please show me cats",
+        ],
+    )
+    def test_only_the_subject_is_looked_for(self, query: str) -> None:
+        intent, params, _ = IntentParser.parse_intent(query)
+        assert (intent, params.get("topic")) == ("tell_me_about", "cats")
+
+    def test_the_subject_is_left_as_it_is(self) -> None:
+        asked = _asked("any info on the war on drugs and what is known about it")
+        assert asked == "the war on drugs and what is known about it"
+        assert _asked("what do you know about how to read music") == "how to read music"
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "what is on television",
+            "the war on drugs",
+            "how to get on Broadway",
+            "all about Eve",
+            "what about Bob",
+            "much ado about nothing",
+            "to have and have not",
+            "information theory",
+            "something wicked this way comes",
+            "I know why the caged bird sings",
+            "read only memory",
+            "you only live twice",
+        ],
+    )
+    def test_a_topic_that_begins_like_a_request(self, query: str) -> None:
+        kept = query.lower().removeprefix("the ").removeprefix("what is ")
+        assert _asked(query).lower().removeprefix("the ") == kept
+
+    @pytest.mark.parametrize(
+        ("query", "intent"),
+        [
+            ("find articles about cats", "search"),
+            ("show me the links in cats", "links"),
+            ("show me the table of contents of cats", "toc"),
+            ("get me a summary of cats", "summary"),
+            ("give me the structure of cats", "structure"),
+            ("I want to search for cats", "search"),
+        ],
+    )
+    def test_other_requests_are_still_those(self, query: str, intent: str) -> None:
+        assert IntentParser.parse_intent(query)[0] == intent
+
+
 def _write(folder: Path, name: str, pages: Dict[str, str]) -> None:
     rows = [
         (title.replace(" ", "_"), title, HTML, f"<h1>{title}</h1><p>{body}</p>")
@@ -194,6 +307,14 @@ class TestATitleIsATopic:
         "Section 230": "A law on what others post.",
         "Encounter": "A meeting.",
         "Berlin": "The capital of Germany.",
+        "Life": "What plants and animals have.",
+        "Meaning of life": "An old question of philosophy.",
+        "The Meaning of Meaning": "A book of 1923.",
+        "Meaning": "What a word stands for.",
+        "Define the Great Line": "An album of 2006.",
+        "Look": "To use the eyes.",
+        "Tell Me About Tomorrow": "A play of 1954.",
+        "Show Me Berlin": "A song.",
     }
 
     @pytest.mark.parametrize("several", [False, True])
@@ -205,6 +326,20 @@ class TestATitleIsATopic:
             ("section 230", "what others post"),
             ("summary of Berlin", "The capital of Germany"),
             ("brief Berlin", "The capital of Germany"),
+            ("what is the meaning of life", "An old question"),
+            ("meaning of life?", "An old question"),
+            ("The Meaning of Meaning", "A book of 1923"),
+            ("Define the Great Line", "An album of 2006"),
+            ("the meaning of encounter", "A meeting."),
+            ("define look", "To use the eyes"),
+            ("tell me about tomorrow", "A play of 1954"),
+            ("Show me Berlin", "A song"),
+            ("show me Encounter", "A meeting."),
+            ("any info on Berlin?", "The capital of Germany"),
+            ("look up Berlin", "The capital of Germany"),
+            ("can you look up Berlin", "The capital of Germany"),
+            ("Can you look up Berlin for me?", "The capital of Germany"),
+            ("look into Berlin", "The capital of Germany"),
         ],
     )
     def test_the_page_is_shown(
@@ -223,6 +358,16 @@ class TestATitleIsATopic:
         handler = SimpleToolsHandler(make_zim_ops(str(tmp_path)))
         answer = str(handler.handle_zim_query(query, None, {"compact": True}))
         assert f'"{query}"' in answer
+
+    def test_a_dictionary_does_not_take_a_question_with_its_own_page(
+        self, tmp_path: Path
+    ) -> None:
+        _write(tmp_path, "dictionary", {"life": "Noun. Being alive."})
+        _write(tmp_path, "z", {"Meaning of life": "An old question."})
+        handler = SimpleToolsHandler(make_zim_ops(str(tmp_path)))
+        query = "what is the meaning of life?"
+        answer = str(handler.handle_zim_query(query, None, {"compact": True}))
+        assert "From `z.zim`" in answer and "An old question" in answer
 
     def test_only_the_archive_asked_counts(self, tmp_path: Path) -> None:
         _write(tmp_path, "a", {"Encounter": "A meeting of two."})

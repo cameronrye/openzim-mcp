@@ -114,12 +114,16 @@ def passages(archive: Any, path: str, raw: bytes) -> Optional[List[Tuple[str, st
     return None
 
 
-def holds_courses(archive: Any) -> bool:
-    """Whether the archive has lessons or simulations its index says nothing of."""
-    return bool(
-        archive.has_entry_by_path(_OUTLINE)
-        or (archive.has_entry_by_path(_CATALOG) and _simulations(archive, ""))
-    )
+def what_it_teaches(archive: Any) -> str:
+    """What the archive holds that its index says nothing of.
+
+    "courses", "simulations", or nothing. Its front page lists them.
+    """
+    if archive.has_entry_by_path(_OUTLINE):
+        return "courses"
+    if archive.has_entry_by_path(_CATALOG) and _simulations(archive, ""):
+        return "simulations"
+    return ""
 
 
 # -- lessons ------------------------------------------------------------------

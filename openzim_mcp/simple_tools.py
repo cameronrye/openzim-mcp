@@ -40,7 +40,13 @@ from .exceptions import (
     RegexTimeoutError,
 )
 from .image_content import as_picture
-from .intent_parser import IntentParser, _strip_quote_pair, safe_regex_sub
+from .intent_parser import (
+    IntentParser,
+    _strip_quote_pair,
+    asks_about,
+    safe_regex_sub,
+)
+from .library import listing_asked, term_asked
 from .library_routing import Choice, _LibraryRoutingMixin, ask_for_the_term, ask_instead
 from .linkgraph.reader import LinkGraphUnavailable
 from .meta import build_meta, format_footer, remeasure
@@ -419,6 +425,42 @@ class SimpleToolsHandler(
             return False
         # The suite's mock operations answer every method with a mock.
         return isinstance(found, list) and bool(found)
+
+    def _list_to_show(self, query: str, zim_file_path: Optional[str]) -> Optional[str]:
+        """What to list, when the front page of an archive has that list."""
+        wanted = listing_asked(query)
+        if not wanted:
+            return None
+        try:
+            only = self._probe_archive_path(zim_file_path)
+            found = self.zim_operations.archives_that_teach(wanted, only)
+        except Exception as e:
+            logger.debug("could not look for a list of %s: %s", wanted, e)
+            return None
+        # The suite's mock operations answer every method with a mock.
+        return wanted if isinstance(found, list) and found else None
+
+    def _title_that_asks(
+        self, query: str, params: Any, zim_file_path: Optional[str]
+    ) -> Optional[str]:
+        """The page that has the question for its title.
+
+        "What is the meaning of life" is for "Meaning of life" where there is
+        such a page, and otherwise for "life" in a dictionary. "Show me love"
+        can be a song.
+        """
+        if not isinstance(params, dict):
+            return None
+        names = [query]
+        if term_asked(query):
+            topic = str(params.get("topic") or "")
+            names += [topic, re.sub(r"^the\s+", "", topic, flags=re.IGNORECASE)]
+        elif not asks_about(query):
+            return None
+        for name in dict.fromkeys(names):
+            if self._names_a_page(name, zim_file_path):
+                return name.strip(" ?.!")
+        return None
 
     def _run_query_rewrite_probes(
         self, query: str, zim_file_path: Optional[str]
@@ -877,7 +919,16 @@ class SimpleToolsHandler(
             ):
                 intent, confidence = "tell_me_about", 0.85
                 params = {"topic": query}
-            ask_for_the_term(query, intent, params)
+            title = self._title_that_asks(query, params, zim_file_path)
+            wanted = self._list_to_show(query, zim_file_path)
+            if wanted:
+                intent, confidence = "main_page", 0.95
+                params = {"list_of": wanted}
+            elif title:
+                intent, confidence = "tell_me_about", 0.85
+                params = {"topic": title}
+            else:
+                ask_for_the_term(query, intent, params)
             # Normalize the freshly-parsed params (pre-rewrite stash +
             # defence-in-depth politeness strip) and validate the
             # extracted topic / search tail. Mutates ``params`` in place
@@ -996,7 +1047,7 @@ class SimpleToolsHandler(
                     # 2,000-char cap) was silently inert on the response a
                     # small model hits FIRST.
                     return self._finalize_compact_response(
-                        self._no_zim_file_response(intent),
+                        self._no_zim_file_response(intent, options),
                         intent="no_zim_file_specified",
                         confidence=1.0,
                         options=options,
@@ -5809,7 +5860,7 @@ class SimpleToolsHandler(
     def _list_archives(self, options: Dict[str, Any]) -> str:
         """What is loaded: what each archive is, or every detail of its file."""
         if options.get("compact", False):
-            described = self._library_described()
+            described = self._library_described(options)
             if described:
                 return described
         return self.zim_operations.list_zim_files()
@@ -5858,7 +5909,9 @@ class SimpleToolsHandler(
                     paths.append(p)
         return paths
 
-    def _no_zim_file_response(self, intent: Optional[str] = None) -> str:
+    def _no_zim_file_response(
+        self, intent: Optional[str] = None, options: Optional[Dict[str, Any]] = None
+    ) -> str:
         """The gate reached when no archive could be selected.
 
         Post-v2.0.5 D-M: callers hitting the ambiguous-archive gate (2+
@@ -5903,11 +5956,11 @@ class SimpleToolsHandler(
                 "contain no `.zim` files, so there is nothing to search.\n\n"
                 f"{acquisition_hint_markdown()}"
             )
-        lines = self._library_lines()
+        lines = self._library_lines(options or {})
         if lines:
             if intent == "main_page":
                 return (
-                    f"{self._library_described()}\n\nFor the front page of one, ask "
+                    f"{self._library_described(options or {})}\n\nFor the front page of one, ask "
                     "`show main page` with `zim_file_path` set to its name."
                 )
             return (
