@@ -29,13 +29,16 @@ from libzim.reader import Archive  # type: ignore[import-untyped]
 
 import openzim_mcp.zim_operations as _zim_ops_mod
 from openzim_mcp.bundle import open_archive_token
+from openzim_mcp.exceptions import OpenZimMcpError, OpenZimMcpValidationError
 from openzim_mcp.map_entries import (
+    _MAX_ZOOM,
     _Tile,
     _tiles_above,
     place_positions,
     render_map_entry,
     tile_path,
     tile_pointer,
+    unpacked,
 )
 from openzim_mcp.map_questions import (
     _STREET_LAYER,
@@ -59,6 +62,7 @@ from openzim_mcp.map_questions import (
     render_nearby,
 )
 from openzim_mcp.map_routes import FoundRoutes, render_route
+from openzim_mcp.map_view import Drawing
 from openzim_mcp.mapindex.reader import IndexedFeature, MapIndex
 from openzim_mcp.mapindex.registry import IndexState, MapIndexes
 
@@ -84,6 +88,7 @@ _MAX_PLACE_WORDS = 8
 # Places in a list, or steps on the way.
 _DEFAULT_ROWS = {"in": 20, "near": 20, "route": 50}
 _MAX_ROWS = 100
+_MOST_DRAWN = 10
 
 
 class _Bounds(NamedTuple):
@@ -497,8 +502,12 @@ class _MapMixin:
 
         _found_routes: FoundRoutes
         _map_indexes: MapIndexes
+        _known_maps: Dict[Tuple[str, str], bool]
 
         def _validate_zim_path(self, zim_file_path: str) -> Path:
+            """Resolve via ``ZimOperations`` on the concrete coordinator."""
+
+        def list_zim_files_data(self) -> List[Dict[str, Any]]:
             """Resolve via ``ZimOperations`` on the concrete coordinator."""
 
     def answer_map_question(
@@ -510,13 +519,15 @@ class _MapMixin:
         limit: Optional[int] = None,
         offset: int = 0,
         max_chars: Optional[int] = None,
+        drawing: Optional[Drawing] = None,
     ) -> Optional[str]:
         """Answer "where is X" or "hospitals near X" from a map archive.
 
         ``topic`` is what the query is about when it only names something. On a
         map with no text to search, that is asked as "where is <topic>".
 
-        ``max_chars`` makes a list shorter so that it fits.
+        ``max_chars`` makes a list shorter so that it fits. A ``drawing`` takes
+        down the places the answer names, and the way.
 
         ``None`` means this is not a map or not a question it can answer, and
         the caller should treat the query as it would for any other archive.
@@ -557,6 +568,13 @@ class _MapMixin:
                     "town, street or landmark, or coordinates such as "
                     f"`{_example_question(question, bounds)}`.{lookup.note}"
                 )
+            if drawing is not None:
+                if question.ask in ("far", "route"):
+                    drawing.mark(starts[0].label, starts[0].kind, starts[0].point)
+                of_these = places if question.ask == "where" else places[:1]
+                for place in of_these:
+                    main = place is places[0]
+                    drawing.mark(place.label, place.kind, place.point, main=main)
             if question.ask == "far":
                 return render_far(question, starts[0], places[0])
             if question.ask == "where":
@@ -580,6 +598,7 @@ class _MapMixin:
                         limit=limit,
                         offset=offset,
                         max_chars=max_chars,
+                        drawing=drawing,
                     )
                     + note
                 )
@@ -591,7 +610,71 @@ class _MapMixin:
                 limit=limit,
                 offset=offset,
                 max_chars=max_chars,
+                drawing=drawing,
             )
+
+    def show_on_map(
+        self,
+        zim_file_path: str,
+        query: str,
+        *,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> Tuple[str, Optional[Dict[str, Any]]]:
+        """The answer to a question about a map, and what to draw for it.
+
+        A query that asks nothing is the name of a place. Without any place to
+        show there is nothing to draw. Fewer places are listed than in an answer
+        without a map: the furthest one decides how much of it is seen.
+        """
+        path = self._validate_zim_path(zim_file_path)
+        if str(path) not in self.map_archives([str(path)]):
+            raise OpenZimMcpValidationError(
+                f"{path.name} is not a map. This works on OpenStreetMap archives, "
+                "such as those Kiwix publishes."
+            )
+        drawing = Drawing()
+        question = parse_map_question(query)
+        if question is None:
+            query = f"where is {query}"
+            question = parse_map_question(query)
+        if question and question.ask in ("near", "in"):
+            limit = limit or _MOST_DRAWN
+        text = self.answer_map_question(
+            str(path), query, limit=limit, offset=offset, drawing=drawing
+        )
+        if text is None:
+            name = question.place if question else query
+            text = f'No place called "{name}" on this map.'
+        return text, drawing.data(str(path)) if drawing.places else None
+
+    def map_tile(self, zim_file_path: str, z: int, x: int, y: int) -> bytes:
+        """One tile of a map, unpacked. Empty when the map does not have it."""
+        if not 0 <= z <= _MAX_ZOOM or not (0 <= x < 2**z and 0 <= y < 2**z):
+            raise OpenZimMcpValidationError(f"There is no such tile: {z}/{x}/{y}.")
+        path = self._validate_zim_path(zim_file_path)
+        with _zim_ops_mod.zim_archive(path) as archive:
+            content = _reader(archive)(_Tile(z, x, y).path)
+        return unpacked(content) if content else b""
+
+    def map_archives(self, among: Optional[List[str]] = None) -> List[str]:
+        """The archives that are maps, of all there are or ``among`` some."""
+        if among is None:
+            among = [str(file["path"]) for file in self.list_zim_files_data()]
+        maps: List[str] = []
+        for name in among:
+            path = Path(name)
+            try:
+                # Names this very file, so a replaced archive is looked at anew.
+                key = (name, open_archive_token(path))
+                if key not in self._known_maps:
+                    with _zim_ops_mod.zim_archive(path) as archive:
+                        self._known_maps[key] = is_map(archive)
+                if self._known_maps[key]:
+                    maps.append(name)
+            except (OpenZimMcpError, OSError, RuntimeError) as e:
+                logger.debug("could not look for a map in %s: %s", name, e)
+        return maps
 
     def _search_the_map(
         self,
@@ -704,10 +787,13 @@ def _render_near(
     limit: int,
     offset: int,
     max_chars: Optional[int],
+    drawing: Optional[Drawing],
 ) -> str:
     place, note = places[0], _namesakes(places)
 
-    def ask(max_chars: Optional[int]) -> Optional[str]:
+    def ask(
+        max_chars: Optional[int], drawing: Optional[Drawing] = None
+    ) -> Optional[str]:
         return render_nearby(
             question,
             place,
@@ -716,10 +802,13 @@ def _render_near(
             offset=offset,
             max_chars=max_chars,
             look_further=_further(lookup),
+            drawing=drawing,
         )
 
-    answer = ask(None)
+    answer = ask(None, drawing)
     if answer is None:
+        if drawing is not None:
+            drawing.places.clear()
         return f"This map does not cover {place.lat:.5f}, {place.lon:.5f}."
     # Whether the index was missed is known once the question has been answered.
     note += lookup.note

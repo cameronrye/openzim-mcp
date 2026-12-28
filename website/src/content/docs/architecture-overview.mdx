@@ -150,6 +150,7 @@ openzim_mcp/
     ├── zim_metadata.py      # zim_metadata — M-namespace fields + namespace inventory in one payload
     ├── zim_links.py         # zim_links — direction="outbound"|"inbound"|"related", kind filter
     ├── zim_health.py        # zim_health — no arg → health+config+archives; path → archive validation
+    ├── zim_map.py           # zim_map + zim_map_tile — map view, only for clients that show MCP Apps
     ├── resource_tools.py    # zim:// resources + MIME-aware per-entry template (advanced only)
     └── prompts.py           # /research, /summarize, /explore prompts (advanced only)
 ```
@@ -243,6 +244,8 @@ Each mixin uses the same shared services injected into the parent: `config`, `pa
 ### Tools package (`tools/`)
 
 One module per tool. Every `zim_*.py` exports a `register(server)` function called from `tools/__init__.py:register_phase_f_tools`. Tools are decorated with `@server.mcp.tool()` (MCPServer). Each of the seven data tools builds its own `AsyncZimOperations(server.zim_operations)` inside `register()` and forwards blocking ZIM I/O through it via `asyncio.to_thread`, while `zim_query` dispatches `SimpleToolsHandler` on a worker thread; `server.zim_operations` is called directly only for cheap synchronous helpers.
+
+`zim_map.py` is the exception. It returns an MCP Apps extension that `OpenZimMcpServer` passes to the MCP server at construction, and `EnvelopeAwareMCPServer` keeps its two tools in a separate registry. They are listed only for a client that announces it can show such views, and only while a [map archive](/openzim-mcp/docs/api-reference/#map-archives) is loaded. The page itself is `data/map_view.html`.
 
 ### Smart retrieval fallback
 

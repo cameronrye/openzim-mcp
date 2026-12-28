@@ -42,6 +42,7 @@ from openzim_mcp.map_entries import (
     _Tile,
     _tiles_above,
 )
+from openzim_mcp.map_view import Drawing
 
 logger = logging.getLogger(__name__)
 
@@ -913,11 +914,13 @@ def render_nearby(
     offset: int,
     max_chars: Optional[int] = None,
     look_further: Optional[LookFurther] = None,
+    drawing: Optional[Drawing] = None,
 ) -> Optional[str]:
     """The answer to a "near" or "in" question, or ``None`` with no tile there.
 
     ``max_chars`` shortens the list, never below one row, so that the offset it
-    gives for the next page names the first place it left out.
+    gives for the next page names the first place it left out. A ``drawing``
+    gets the whole list, and is for an answer that has no such limit.
     """
     found = nearest_features(
         place.lat,
@@ -931,7 +934,7 @@ def render_nearby(
     )
     if found is None:
         return None
-    text = _render_page(question, place, found, limit, offset)
+    text = _render_page(question, place, found, limit, offset, drawing)
     while max_chars is not None and len(text) > max_chars and limit > 1:
         limit -= 1
         text = _render_page(question, place, found, limit, offset)
@@ -939,7 +942,12 @@ def render_nearby(
 
 
 def _render_page(
-    question: MapQuestion, place: NamedPlace, found: Found, limit: int, offset: int
+    question: MapQuestion,
+    place: NamedPlace,
+    found: Found,
+    limit: int,
+    offset: int,
+    drawing: Optional[Drawing] = None,
 ) -> str:
     what = question.what or "Named places"
     near = f"{place.lat:.5f}, {place.lon:.5f}"
@@ -987,6 +995,9 @@ def _render_page(
         "",
     ]
     for item in page:
+        if drawing is not None:
+            name = "" if item.label == "Unnamed" else item.label
+            drawing.mark(name, item.kind, (item.lat, item.lon))
         kind = f" ({item.kind})" if item.kind else ""
         lines.append(
             f"- {item.label}{kind}, {_distance(item.metres)} "

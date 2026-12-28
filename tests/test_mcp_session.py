@@ -520,12 +520,15 @@ def test_every_registered_resource_has_a_deliberate_ttl(tmp_path: Path) -> None:
     one fails here, which is the prompt to classify it.
     """
     from openzim_mcp.mcp_envelope import _LIVE_SCAN_URI
+    from openzim_mcp.tools.zim_map import MAP_VIEW_URI
 
     config = OpenZimMcpConfig(allowed_directories=[str(tmp_path)], tool_mode="advanced")
     server = OpenZimMcpServer(config)
     manager = server.mcp._resource_manager
 
-    assert set(manager._resources) == {_LIVE_SCAN_URI}
+    # The page ``zim_map`` opens comes with the server, not from an archive, and
+    # keeps the short method-wide TTL: ``test_map_view.py`` reads it.
+    assert set(manager._resources) == {_LIVE_SCAN_URI, MAP_VIEW_URI}
     assert set(manager._templates) == {
         "zim://{name}",
         "zim://{name}/entry/{path}",

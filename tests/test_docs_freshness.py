@@ -290,7 +290,11 @@ def _live_signatures() -> dict[str, set[str]]:
     srv = OpenZimMcpServer(cfg)
     return {
         name: set((tool.parameters or {}).get("properties", {}))
-        for name, tool in srv.mcp._tool_manager._tools.items()
+        for name, tool in (
+            srv.mcp._tool_manager._tools
+            # Offered only to apps that show a map. The page calls the other one.
+            | {"zim_map": srv.mcp._view_tools._tools["zim_map"]}
+        ).items()
     }
 
 

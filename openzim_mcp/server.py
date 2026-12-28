@@ -29,6 +29,7 @@ from .security import (
 )
 from .simple_tools import SimpleToolsHandler
 from .tools import register_phase_f_tools
+from .tools.zim_map import map_view
 from .zim_operations import ZimOperations
 
 logger = logging.getLogger(__name__)
@@ -121,7 +122,9 @@ def _cache_hints(config: OpenZimMcpConfig) -> dict:
     tables, which are built once at startup from ``tool_mode`` (and, for
     discover's ``instructions``, from the operator's instructions setting) and
     never change while the process runs — nothing short of a restart can
-    invalidate them, so they get a long TTL. That is also what makes them worth
+    invalidate them, so they get a long TTL. The one exception is ``zim_map``,
+    listed from the moment there is a map among the archives: a client that keeps
+    its list sees it when the TTL runs out. The TTL is also what makes them worth
     caching: a stable tool block is what earns a client's prompt-cache hits. A
     2026-07-28 HTTP client has no session, so it sees no restart and may keep a
     result for the full TTL afterwards (see ``_STATIC_LIST_TTL_MS``).
@@ -400,6 +403,8 @@ class OpenZimMcpServer:
             cache_hints=_cache_hints(config),
             archive_read_ttl_ms=config.resource_cache_ttl_seconds * 1000,
             sole_archive=self._sole_loaded_archive,
+            extensions=[map_view(self)],
+            has_views=lambda: bool(self.zim_operations.map_archives()),
         )
         if self.subscription_bus is not None:
             # Bound the one dimension the SDK's handler leaves open: the

@@ -453,6 +453,19 @@ Page through a long answer with `limit` and `offset`.
 
 **The map index.** Looking through a whole map for a name takes an index. A map up to 500 MB is indexed in memory the first time a question needs it, which takes about 1 second for Malta and 20 for Slovenia; a question waits up to 20 seconds and then answers with what it has, saying so. For a larger map, or to skip that wait, run [`openzim-mcp build map-index`](/openzim-mcp/docs/cli-reference/#openzim-mcp-build-map-index--the-map-index) once. Without an index a question can still start from a town, a landmark or coordinates, and looks about 6 km around it, or 100 km for towns, peaks and airports. Searching every archive at once uses an index that is there but never makes one.
 
+**A map in the chat.** A chat app that can show [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) is offered one more tool, `zim_map`, in both modes, as long as a map is loaded. It takes the same questions, or just the name of a place, and opens a map in the conversation with the places or the way drawn on it. The model gets the answer as text, as from `zim_query`.
+
+```python
+zim_map(
+    query: str,
+    zim_file_path: Optional[str] = None,  # only needed with several maps
+    limit: Optional[int] = None,          # places to show, 10 unless given
+    offset: int = 0,
+) -> Any
+```
+
+Drag to move the map. The buttons, Ctrl or ⌘ with the scroll wheel, a pinch, or `+` and `-` zoom it, and a click on a pin names the place. The map is drawn from the tiles in the archive, so it works without an internet connection. The page gets its tiles through a second tool, `zim_map_tile`, which is marked as not meant for the model. Opening a map usually takes fewer than 10 of those calls, and each costs one unit of the [rate limit](#rate-limiting). Other apps are offered neither tool, and `zim_query` answers there as before.
+
 What these answers cannot do:
 
 - Directions are worked out from the roads drawn on the map. It has no turn restrictions, speed limits, traffic or closures, so treat them as a good guess and follow the signs.
