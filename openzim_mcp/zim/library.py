@@ -63,6 +63,7 @@ _ALSO_ON_THE_MAP = 1.5
 # Something there has the name, and so has a page of another archive.
 _MAYBE_ON_THE_MAP = 0.6
 _IS_CALLED_THAT = 0.9
+_TRAVEL = described(["travel"])
 _DESCRIBES = ("Name", "Title", "Description", "Language", "Creator", "Scraper", "Tags")
 _MOST_METADATA = 2_000
 
@@ -224,7 +225,7 @@ class _LibraryMixin:
             name = re.sub(r"^the\s+", "", name, flags=re.IGNORECASE)
             titled = [
                 fit._replace(score=_IS_CALLED_THAT + fit.score / 100, instead=name)
-                for fit in self.archives_with(name)
+                for fit in self.archives_with(name, travel=True)
                 if fit.archive != str(path)
             ]
             if titled:
@@ -253,10 +254,13 @@ class _LibraryMixin:
         found = fit(str(path), query, about, pages, matches, meaning=meaning)
         return found._replace(instead=instead) if found else None
 
-    def archives_with(self, name: str, *, begins: bool = False) -> List[Fit]:
+    def archives_with(
+        self, name: str, *, begins: bool = False, travel: bool = False
+    ) -> List[Fit]:
         """The archives with a page called ``name``, by title or by path.
 
-        With ``begins``, one whose title begins that way will do.
+        With ``begins``, one whose title begins that way will do. With
+        ``travel``, a travel guide comes first.
         """
         wanted = fold_name(name.replace("_", " "))
         if not wanted:
@@ -289,8 +293,11 @@ class _LibraryMixin:
             if by_path:
                 # "diabetes" is where a dictionary has it, and what people type.
                 score += 1.0 if is_path else 0.1
-            if self._about(archive, path).dictionary:
+            about = self._about(archive, path)
+            if about.dictionary:
                 score -= DICTIONARY_LAST
+            if travel and _TRAVEL <= about.words:
+                score += 0.3
             return Fit(str(path), score, (pages[0],), whole=True)
 
         return self._each_archive(look)

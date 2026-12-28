@@ -46,9 +46,12 @@ _MOST_WORDS_IN_A_TERM = 4
 _QUOTES = " \t\"'“”‘’«»„?.!"
 
 # From this score on, an archive is worth asking unseen. A lower one will do
-# when no other comes near it.
+# when no other comes near it. Of 45 questions to 15 archives, what scored less
+# than the second was as often wrong as right.
 _CLEAR = 0.9
-_CLEAR_ALONE = 0.3
+_CLEAR_ALONE = 0.67
+# One whose own name is in the question, as in "search wikipedia for tides".
+_CLEAR_BY_NAME = 0.3
 _WORTH_NAMING = 0.6
 # What a dictionary is worth less, where not the meaning of a word was asked.
 DICTIONARY_LAST = 0.3
@@ -235,7 +238,8 @@ def clear_winner(fits: Sequence[Fit]) -> bool:
     if first.whole or first.score >= _CLEAR:
         return True
     next_best = fits[1].score if len(fits) > 1 else 0.0
-    return first.score >= max(_CLEAR_ALONE, 2 * next_best)
+    least = _CLEAR_BY_NAME if first.instead else _CLEAR_ALONE
+    return first.score >= max(least, 2 * next_best)
 
 
 def _shown(text: str) -> str:

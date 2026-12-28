@@ -183,13 +183,25 @@ class TestTheMap:
         assert calls == [False, True]
         assert [Path(found.archive).stem for found in fits][0] == "maps_en_town"
 
-    @pytest.mark.parametrize(
-        "query", ["where is Elsewhere", "stories near Elsewhere", "way to Elsewhere"]
-    )
+    @pytest.mark.parametrize("query", ["where is Elsewhere", "way to Elsewhere"])
     def test_and_not_otherwise(self, asked: Any, query: str) -> None:
         ops, calls = asked
         ops.fitting_archives(query)
         assert calls == [False]
+
+    def test_and_when_nothing_else_has_anything(self, asked: Any) -> None:
+        ops, calls = asked
+        assert ops.fitting_archives("stories near Elsewhere")
+        assert calls == [False, True]
+
+    def test_a_travel_guide_tells_the_way_before_others(self, tmp_path: Path) -> None:
+        many = {f"Page_{n}": "Filler." for n in range(30)}
+        big = _write(tmp_path, "encyclopedia", {"Rome": "A city.", **many})
+        guide = _write(tmp_path, "europe_travel", {"Rome": "Take the train."})
+        ops = make_zim_ops(str(tmp_path))
+        assert [f.archive for f in ops.archives_with("Rome")] == [big, guide]
+        found = ops.archives_with("Rome", travel=True)
+        assert [f.archive for f in found] == [guide, big]
 
     def test_each_place_and_coordinates_have_to_be_on_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
