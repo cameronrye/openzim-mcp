@@ -134,9 +134,8 @@ Expect 14,239,035 bytes, SHA-256 `72db7ae7708d3a4cff918495078901ec027b14b427433a
 
 **For real content — the Kiwix Library:**
 
-1. **Visit** [browse.library.kiwix.org](https://browse.library.kiwix.org/)
-2. **Choose content**: Wikipedia, Wiktionary, Stack Exchange, and more
-3. **Save the `.zim`** into the same dedicated directory — the server takes directories, not individual files
+1. **Look for content**, such as `openzim-mcp find python docs`, or visit [browse.library.kiwix.org](https://browse.library.kiwix.org/)
+2. **Download it by name** into the same dedicated directory, such as `openzim-mcp download devdocs_en_python --to ~/zim-files` — the server takes directories, not individual files
 
 ### Recommended ZIM Files for Testing
 
@@ -534,6 +533,7 @@ No ZIM files found in allowed directories
 
 **Get an archive:**
 - Browse [browse.library.kiwix.org](https://browse.library.kiwix.org/) for full archives (Wikipedia, Wiktionary, Stack Exchange, …)
+- Or look for one in a terminal, such as `openzim-mcp find medicine`, and get it with `openzim-mcp download`
 - Or start with a 13.6 MB sample:
   `mkdir -p ~/zim-files && curl -fsSL -o ~/zim-files/wikipedia_en_climate_change_mini_2024-06.zim https://raw.githubusercontent.com/openzim/zim-testing-suite/main/data/withns/wikipedia_en_climate_change_mini_2024-06.zim`
 - Then point the server at `~/zim-files` (the directory that command fills)

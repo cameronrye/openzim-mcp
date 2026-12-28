@@ -219,6 +219,12 @@ def main() -> None:
 
         sys.exit(build_main(argv=sys.argv[2:]))
 
+    if len(sys.argv) >= 2 and sys.argv[1] in ("find", "download"):
+        from openzim_mcp.cli.library import download_main, find_main
+
+        run = find_main if sys.argv[1] == "find" else download_main
+        sys.exit(run(sys.argv[2:]))
+
     parser = _build_arg_parser()
 
     if len(sys.argv) == 1:

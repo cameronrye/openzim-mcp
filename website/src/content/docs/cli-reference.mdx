@@ -1,16 +1,16 @@
 ---
 title: CLI reference
-summary: Every openzim-mcp command and flag — the server, the link-graph and map-index builders, and model pre-staging, with their exit codes.
+summary: Every openzim-mcp command and flag — the server, finding and downloading archives, the two builders, and model pre-staging, with exit codes.
 group: Reference
 sidebar_order: 4
 ---
 
-`openzim-mcp` is four commands sharing one binary: the server itself, plus three
-build-time helpers. `--help` only documents the server — the subcommands are
+`openzim-mcp` is six commands sharing one binary: the server itself, two that
+get archives, and three build-time helpers. `--help` only documents the server — the subcommands are
 dispatched before argparse sees them, so `openzim-mcp --help` will not list
 them. This page is the only complete listing.
 
-> **Source of truth:** [openzim_mcp/main.py](https://github.com/cameronrye/openzim-mcp/blob/main/openzim_mcp/main.py), [openzim_mcp/cli/build.py](https://github.com/cameronrye/openzim-mcp/blob/main/openzim_mcp/cli/build.py), and [openzim_mcp/ml/cli/download.py](https://github.com/cameronrye/openzim-mcp/blob/main/openzim_mcp/ml/cli/download.py).
+> **Source of truth:** [openzim_mcp/main.py](https://github.com/cameronrye/openzim-mcp/blob/main/openzim_mcp/main.py), [openzim_mcp/cli/library.py](https://github.com/cameronrye/openzim-mcp/blob/main/openzim_mcp/cli/library.py), [openzim_mcp/cli/build.py](https://github.com/cameronrye/openzim-mcp/blob/main/openzim_mcp/cli/build.py), and [openzim_mcp/ml/cli/download.py](https://github.com/cameronrye/openzim-mcp/blob/main/openzim_mcp/ml/cli/download.py).
 
 ## `openzim-mcp` — run the server
 
@@ -41,6 +41,59 @@ openzim-mcp --version
 openzim-mcp --mode advanced --transport http --host 127.0.0.1 --port 8000 \
             /srv/zim /mnt/archives
 ```
+
+## `openzim-mcp find` — look for archives
+
+Searches the [Kiwix catalogue](https://browse.library.kiwix.org/), which has
+thousands of archives in many languages.
+
+```bash
+openzim-mcp find [WORD ...] [--language CODE] [--category NAME] [--limit N]
+
+openzim-mcp find python docs
+# devdocs_en_python    4.6 MB  2026-10  Python Docs: Python documentation, by DevDocs
+```
+
+| Argument | Default | Notes |
+|---|---|---|
+| `WORD` | — | Has to be in the title or the description. With several, all of them. Needed unless one of the next two is given |
+| `--language` | all | A code such as `en` or `eng` |
+| `--category` | all | Such as `wikipedia`, `wiktionary`, `stack_exchange`, `ted`, `phet` or `gutenberg` |
+| `--limit` | `20` | How many to list |
+
+Each line has the name to download it by, the size, the edition and what it is.
+Many archives come in several kinds: `maxi` has everything, `nopic` leaves out
+the pictures, and `mini` has only the start of each article.
+
+## `openzim-mcp download` — get archives
+
+```bash
+openzim-mcp download NAME [NAME ...] [--to FOLDER] [--quiet]
+
+openzim-mcp download devdocs_en_python --to ~/zim-files
+```
+
+| Argument | Default | Notes |
+|---|---|---|
+| `NAME` | (required) | As `find` lists it. You always get the newest edition |
+| `--to` | the current folder | Where to put it. Created if it is not there |
+| `--quiet` | off | Do not show the progress |
+
+- **It can be stopped.** Press Ctrl+C, and the same command goes on from there
+  later. A lost connection is taken up again by itself.
+- **It is checked.** The file comes from a mirror, the SHA-256 checksum from
+  Kiwix. One that does not match is thrown away. Until then the file ends in
+  `.part`, so a running server never reads half an archive.
+- **It does not delete anything of yours.** An older edition stays, and the
+  command tells you where it is.
+- It does not start when the disk has too little room. The largest archives are
+  over 200 GB, and a disk formatted as FAT32 cannot hold a file above 4 GB.
+
+Exit codes: `0` success, also when the file is there already; `1` when an
+archive could not be found or downloaded; `130` when stopped with Ctrl+C.
+
+These two commands use the network only when you run them. The server never
+fetches an archive, whatever a model asks it.
 
 ## `openzim-mcp build link-graph` — the inbound-links sidecar
 

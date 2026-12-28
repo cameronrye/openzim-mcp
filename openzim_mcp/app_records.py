@@ -63,6 +63,11 @@ def read_entry(
     return bytes(item.content)
 
 
+def three_letters(code: str) -> str:
+    """The language code that archives use for ``code``, which may be it."""
+    return next((long for long, short in _TWO_LETTERS.items() if short == code), code)
+
+
 def record_at(archive: Any, path: str) -> Record:
     """The JSON object at ``path``, or an empty one."""
     raw = read_entry(archive, path)
