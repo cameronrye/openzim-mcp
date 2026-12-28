@@ -490,7 +490,10 @@ class TestAskingWhatThereIs:
 
     def test_an_archive_that_has_none_is_searched(self, ops: Any, folder: Path) -> None:
         path = folder / "fcc.zim"
-        assert "Simulations: " not in self._ask(ops, "list simulations", path)
+        answer = self._ask(ops, "list simulations", path)
+        # Neither the list of another archive nor its own front page.
+        assert "Simulations: " not in answer
+        assert "JavaScript Algorithms" not in answer
 
     @pytest.mark.parametrize(
         "query",
