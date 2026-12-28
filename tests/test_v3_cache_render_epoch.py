@@ -218,7 +218,7 @@ _RENDER_FIXTURE_HTML = f"""
 # digest. The epoch is part of the pin so that reverting a bump fails too —
 # pinning the digest alone let ``r3`` go back to ``r2`` with every suite green.
 _PINNED_RENDER_FINGERPRINT = (
-    "r5",
+    "r6",
     "27f19291db0e70bd3f00d397b6a2fb56ce75a47e10aec983d60500c8b0de69bc",
 )
 
@@ -295,7 +295,7 @@ _RANKING_FIXTURE_PATHS = (
     "a/category/c/page/2/",
 )
 _PINNED_RANKING_FINGERPRINT = (
-    "r5",
+    "r6",
     "5d5745359f1eaa811b415ce912d61851e74d0fcc475704852100369c371896f4",
 )
 
@@ -346,7 +346,7 @@ _RANKING_CODE_NAMES = (
     "demote_crawl_artefacts",
 )
 _PINNED_RANKING_CODE = (
-    "r5",
+    "r6",
     "4373b37abb6d2593b636d9a3f2980b06454fb63cb42a014100f8094d7772006a",
 )
 
@@ -435,7 +435,7 @@ _TRANSLATION_FULLTEXT_ORDER = [
     "med.gov/ency/imagepages/1.htm",
 ]
 _PINNED_FULLTEXT_ORDER = (
-    "r5",
+    "r6",
     {
         "asthma": {
             "search": _DEMOTED_FULLTEXT_ORDER,

@@ -31,6 +31,7 @@ from urllib.parse import unquote
 from libzim.reader import Archive  # type: ignore[import-untyped]
 
 import openzim_mcp.zim_operations as _zim_ops_mod
+from openzim_mcp.app_pages import full_page
 from openzim_mcp.content_processor import paged_slice_length
 from openzim_mcp.error_messages import url_shaped_path_hint
 from openzim_mcp.exceptions import (
@@ -564,6 +565,7 @@ class _ContentMixin:
         snippet_length: Optional[int] = None,
         max_paragraphs: Optional[int] = None,
         validated_path: Optional[str] = None,
+        archive: Optional[Archive] = None,
     ) -> str:
         """Get content snippet for search result, optionally query-aware.
 
@@ -624,6 +626,10 @@ class _ContentMixin:
             mime = item.mimetype or ""
             if not mime.startswith(_TEXT_MIME_PREFIX):
                 return f"(Unsupported content type: {mime})"
+            raw = bytes(item.content)
+            if archive is not None:
+                path = getattr(entry, "path", "") or ""
+                raw = full_page(archive, path, mime, raw)
             if mime.startswith("text/html"):
                 # Scope to the page's main-content landmark so snippets are
                 # drawn from the article body, not the ZIMIT/warc2zim site
@@ -639,7 +645,7 @@ class _ContentMixin:
                 )
 
                 soup = BeautifulSoup(
-                    bytes(item.content).decode("utf-8", errors="replace"),
+                    raw.decode("utf-8", errors="replace"),
                     HTML_PARSER,
                 )
                 content = self.content_processor._render_soup_to_text(
@@ -647,7 +653,7 @@ class _ContentMixin:
                 )
             else:
                 content = self.content_processor.process_mime_content(
-                    bytes(item.content), mime, compact=True
+                    raw, mime, compact=True
                 )
             if render_cache_key:
                 try:
@@ -1339,8 +1345,9 @@ class _ContentMixin:
             # strips ZIMIT/warc2zim site chrome from the primary
             # entry-content fetch so get_zim_entry / get_entries match the
             # cleaned bundle tools.
+            raw = bytes(item.content)
             content = self.content_processor.process_mime_content(
-                bytes(item.content),
+                full_page(archive, actual_path, content_type, raw),
                 content_type,
                 compact=compact,
                 scope_main_content=True,

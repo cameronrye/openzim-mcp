@@ -921,6 +921,7 @@ class _SearchMixin:
             snippet_length: Optional[int] = None,
             max_paragraphs: Optional[int] = None,
             validated_path: Optional[str] = None,
+            archive: Optional[Archive] = None,
         ) -> str:
             """Resolve via ``_ContentMixin`` on the concrete coordinator."""
 
@@ -1593,6 +1594,7 @@ class _SearchMixin:
                 snippet_length=snippet_length,
                 max_paragraphs=max_paragraphs,
                 validated_path=str(validated_path) if validated_path else None,
+                archive=archive,
             )
             # v3.3.1 field report (fid 70): warc2zim truncates a scraped
             # <title> at a curly apostrophe, so MedlinePlus stores
@@ -2602,7 +2604,9 @@ class _SearchMixin:
         # C`` / ``search Tokyo in namespace C`` / ``search Paris in
         # namespace C`` query. Sharing the projection keeps both callers
         # (renderer + structured consumers) on the same shape.
-        results = self._build_filtered_results(page, content_type, offset, query=query)
+        results = self._build_filtered_results(
+            page, content_type, offset, query=query, archive=archive
+        )
         return results, scan
 
     def _perform_filtered_search(
@@ -2657,7 +2661,9 @@ class _SearchMixin:
                 f"{filter_text}, but offset {offset} exceeds total results."
             ), scan.filtered_count
 
-        results = self._build_filtered_results(page, content_type, offset, query=query)
+        results = self._build_filtered_results(
+            page, content_type, offset, query=query, archive=archive
+        )
         result_text = _format_filtered_response(
             query,
             filter_text,
@@ -2951,6 +2957,8 @@ class _SearchMixin:
         content_type: Optional[str],
         offset: int,
         query: Optional[str] = None,
+        *,
+        archive: Optional[Archive] = None,
     ) -> List[Dict[str, Any]]:
         """Project materialised entries onto SearchHit-shaped result dicts.
 
@@ -2971,7 +2979,9 @@ class _SearchMixin:
         for i, (entry_id, entry, entry_namespace, content_mime) in enumerate(page):
             try:
                 title = entry.title or "Untitled"
-                snippet = self._get_entry_snippet(entry, query=snippet_query)
+                snippet = self._get_entry_snippet(
+                    entry, query=snippet_query, archive=archive
+                )
                 if not content_type:
                     # No content_type filter means the scan never fetched
                     # the mimetype (tuple carries ""), so backfill it here.
@@ -4940,6 +4950,7 @@ class _SearchMixin:
                     # still anchoring and bolding on the synthesize route.
                     query=_snippet_query(query),
                     validated_path=validated_path,
+                    archive=archive,
                 )
             except Exception as exc:
                 logger.warning(
@@ -5005,6 +5016,7 @@ class _SearchMixin:
                 entry,
                 query=title,
                 validated_path=validated_path,
+                archive=archive,
             )
         except Exception as e:
             logger.debug(f"title_match_hit snippet failed for {title!r}: {e}")
