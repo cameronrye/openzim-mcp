@@ -34,6 +34,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Sequence,
     Set,
     Tuple,
 )
@@ -62,6 +63,7 @@ from openzim_mcp.map_questions import (
     metres,
     metres_between,
 )
+from openzim_mcp.map_view import Drawing
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +130,10 @@ _COARSE_TIMES = 4
 _LOOK_UP_M = 500.0
 _MAX_KEPT = 32
 _TURN_LOOK_M = 30.0
+# How far a drawn line may be from the road, and the most points it has. With
+# more, that distance is doubled until they do.
+_LINE_UNITS = 4.0
+_MAX_LINE = 1_000
 
 
 class Step(NamedTuple):
@@ -146,6 +152,7 @@ class Route(NamedTuple):
     steps: List[Step]
     start_gap_m: float
     end_gap_m: float
+    line: Sequence[Point] = ()
 
 
 class _Segment(NamedTuple):
@@ -407,6 +414,7 @@ class _Roads:
                         self._steps((start.spot, end.spot), path),
                         start.gap_m,
                         end.gap_m,
+                        _line((start.spot, end.spot), path),
                     )
         return None
 
@@ -556,6 +564,65 @@ class _Roads:
             steps.append(Step(turn, run.road, run.metres))
             last = run
         return steps
+
+
+# --- The way as a line -----------------------------------------------------
+
+
+def _line(ends: Tuple[_Spot, _Spot], path: List[_Edge]) -> List[Point]:
+    spots = [ends[0], *(edge.to for edge in path if edge.to != _GOAL), ends[1]]
+    return [_degrees(spot) for spot in _thinned(spots, _MAX_LINE)]
+
+
+def _degrees(spot: _Spot) -> Point:
+    """The position of a spot, past 180 degrees on a way over the date line."""
+    x, y = spot[0] / _MAP_UNITS, spot[1] / _MAP_UNITS
+    return math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y)))), x * 360 - 180
+
+
+def _thinned(spots: List[_Spot], most: int) -> List[_Spot]:
+    """``spots`` without those a line can do without, and at most ``most``."""
+    reach = _LINE_UNITS
+    while True:
+        thin = _straightened(spots, reach)
+        if len(thin) <= most:
+            return thin
+        reach *= 2
+
+
+def _straightened(spots: List[_Spot], reach: float) -> List[_Spot]:
+    """The spots to join so that no other is further than ``reach`` from the line.
+
+    From each spot kept, the directions that pass close enough to all that came
+    after it are a wedge, which every further one makes narrower. The first one
+    outside it, or on the way back, needs the spot before it kept.
+    """
+    if len(spots) < 3:
+        return list(spots)
+    kept = [spots[0]]
+    last = spots[0]
+    low, high, furthest, ahead = -math.pi, math.pi, 0.0, 0.0
+    for spot in spots[1:]:
+        away = math.dist(kept[-1], spot)
+        turn = _angle(kept[-1], spot, ahead)
+        if furthest and (away < furthest - reach or not low <= turn <= high):
+            kept.append(last)
+            low, high, furthest = -math.pi, math.pi, 0.0
+            away = math.dist(last, spot)
+        if away > reach:
+            if not furthest:
+                ahead = _angle(kept[-1], spot, 0.0)
+            turn = _angle(kept[-1], spot, ahead)
+            aside = math.asin(reach / away)
+            low, high = max(low, turn - aside), min(high, turn + aside)
+            furthest = max(furthest, away)
+        last = spot
+    return [*kept, last]
+
+
+def _angle(a: _Spot, b: _Spot, ahead: float) -> float:
+    """The direction from ``a`` to ``b``, counted from the one ``ahead``."""
+    return math.remainder(math.atan2(b[1] - a[1], b[0] - a[0]) - ahead, math.tau)
 
 
 # --- Where roads meet ------------------------------------------------------
@@ -1036,6 +1103,7 @@ def render_route(
     limit: int,
     offset: int,
     max_chars: Optional[int] = None,
+    drawing: Optional[Drawing] = None,
 ) -> str:
     """The answer to a question about the way from one place to another.
 
@@ -1056,6 +1124,8 @@ def render_route(
             text += f" Ask for `directions from {here} to {there} by car` instead."
         return text
     route = find(start.point, end.point, mode)
+    if drawing is not None and route is not None:
+        drawing.line = route.line
     if route is None:
         return (
             f"No way {how} from {here} to {there} was found on this map. They are "

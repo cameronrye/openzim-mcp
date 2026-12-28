@@ -751,6 +751,7 @@ class ZimOperations(
         self._map_indexes = MapIndexes()
         self._found_routes = FoundRoutes()
         self._passage_indexes = PassageIndexes()
+        self._known_maps: Dict[Tuple[str, str], bool] = {}
         # A persisted snapshot was rendered under SOME content settings; the
         # cache only sees its own config, so it learns these from here and
         # drops a snapshot rendered under others before anything reads it.
