@@ -167,7 +167,7 @@ In simple mode, the server exposes one tool. Phrase the request in plain languag
 
 **Expected response:** a summary block for the Photosynthesis article. The Step 1 Option A archive is a climate-change extract with no Photosynthesis entry, so it answers with the nearest article it does hold (`A/Artificial_photosynthesis`) — swap in a topic your archive covers to see the exact-match path.
 
-> **With more than one archive in the directory, add `zim_file_path`.** There is no cross-archive scan on this path: the server auto-selects an archive only when exactly one is present. With two or more it returns a **No ZIM File Specified** prompt instead. This matters immediately if you ran `make download-test-data`, which fetches two `.zim` files.
+> **With more than one archive in the directory**, the question goes to the one that fits it best. The answer starts by naming that archive, and any others that have something. To ask a particular one, set `zim_file_path` to its file name.
 
 ### List available ZIM files
 
@@ -180,7 +180,7 @@ In simple mode, the server exposes one tool. Phrase the request in plain languag
 }
 ```
 
-**Expected response:** the set of ZIM files in your allowed directories, with sizes and modification times.
+**Expected response:** one line for each ZIM file in your allowed directories: its name, what it is, and how many pages it has. `"compact": false` returns paths, sizes and modification times instead.
 
 ### Search across content
 

@@ -148,12 +148,12 @@ zim_query(
 ) -> Any
 ```
 
-**At runtime** the tool returns a string for ordinary calls (markdown for every intent except `list available ZIM files`, which embeds a JSON array in the string), a `SynthesizeResponse` dict when `synthesize=True`, and a `ToolErrorPayload` dict when it rejects an argument, hits the rate limit, cannot decode a `cursor`, or the synthesize pipeline fails. The `-> Any` annotation is deliberate — it keeps the SDK from deriving an `outputSchema`.
+**At runtime** the tool returns a string for ordinary calls (markdown for most intents), a `SynthesizeResponse` dict when `synthesize=True`, and a `ToolErrorPayload` dict when it rejects an argument, hits the rate limit, cannot decode a `cursor`, or the synthesize pipeline fails. The `-> Any` annotation is deliberate — it keeps the SDK from deriving an `outputSchema`.
 
 | Parameter | Type | Default | Notes |
 |-----------|------|---------|-------|
 | `query` | string | (required) | Natural-language question or instruction |
-| `zim_file_path` | string | `None` | Auto-selects when only one ZIM is in the allowed dirs |
+| `zim_file_path` | string | `None` | The path or file name of the archive to ask. Without it, [the one that fits best](#several-archives) answers |
 | `limit` | int | `None` | Max results for search/browse intents |
 | `offset` | int | `0` | Pagination offset |
 | `content_offset` | int | `0` | Pagination within long article body |
@@ -162,6 +162,31 @@ zim_query(
 | `compact` | bool | `True` | Compact prose rendering (token-budget aware) |
 | `compact_budget` | str \| int | `None` | Override the compact-mode budget. Named profiles: `tiny` (2000), `small` (4000), `medium` (6000), `large` (12000). Integers are clamped to 500–64000. An unrecognised string silently falls back to `medium` |
 | `synthesize` | bool | `False` | When `True`, return a `SynthesizeResponse` (multi-source briefing) |
+
+### Several archives
+
+A question that names no archive is put to each of them, and the best match
+answers. What decides is mostly the titles of the pages found: a page called "How
+to renew a passport" beats one that only mentions passports. A question about what
+a word means prefers a dictionary, and one about the way somewhere, or what is
+near a place, goes to a map that covers it.
+
+The answer starts with where it is from:
+
+```text
+From `wikivoyage_en_europe.zim`, the best match of 15 archives. Also in
+`simplewiki.zim` (`Berlin`): ask again with `zim_file_path` set to one of these names.
+```
+
+- When no page is plainly about the question, you get the closest pages of up to
+  four archives to choose from.
+- A request for a page by name (`summary of`, `get article`, `show structure of`,
+  `links in` and the like) goes to an archive that has the page.
+- A request about an archive itself, such as `list namespaces`, still needs
+  `zim_file_path`. Without it, you get **No ZIM File Specified** and the names.
+- A `cursor` goes back to the archive it came from.
+
+For passages from several archives in one answer, use `synthesize=True`.
 
 ### Recognized phrasings
 
@@ -172,8 +197,8 @@ it looks — the traps are called out below the table.
 
 | Intent | Say something like | You get back | Default `limit` |
 |---|---|---|---|
-| List archives | "list available ZIM files", "show archives" | Every loaded archive, as JSON embedded in the string | — |
-| Main page | "show main page", "home page" | The archive's front page | — |
+| List archives | "list available ZIM files", "show archives" | Every loaded archive, and what it is. With `compact=False`, their paths, sizes and dates as JSON | — |
+| Main page | "show main page", "home page" | The archive's front page. With several loaded, the list of them | — |
 | List namespaces | "list namespaces", "what namespaces" | The archive's namespace breakdown | — |
 | Archive metadata | "metadata for wikipedia.zim", "details about this archive" | Title, language, creator, index capabilities, counts | — |
 | Fetch an article | "get article Evolution", "show the page Photosynthesis" | The rendered article body | — |
@@ -225,10 +250,9 @@ it looks — the traps are called out below the table.
   <file>.zim` and `search <name> for <terms>` (a unique basename prefix, three
   characters minimum, and the name must come *before* `for`). Every other form
   discards it silently — "walk namespace M in wikipedia.zim" parses as a walk
-  of `M` with the filename dropped, which auto-selection hides while one
-  archive is loaded and which fails with **No ZIM File Specified** once two
-  are. Pass `zim_file_path` as an argument instead of naming it in the
-  sentence.
+  of `M` with the filename dropped, and fails with **No ZIM File Specified**
+  once two archives are loaded. Pass `zim_file_path` as an argument instead of
+  naming it in the sentence.
 - **Chain detection is driven by a verb list, not by the word "then".**
   "search for X, then get article Y" returns **Chained Operations Detected**
   guidance; "then **fetch** Y" is not recognised and runs as one literal

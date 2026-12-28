@@ -105,6 +105,11 @@ class _Bounds(NamedTuple):
         lon = (self.west + self.east) / 2
         return (self.south + self.north) / 2, (lon + 180) % 360 - 180
 
+    def cover(self, lat: float, lon: float) -> bool:
+        """Whether a point is on the map."""
+        inside = any(self.west <= at <= self.east for at in (lon, lon + 360))
+        return inside and self.south <= lat <= self.north
+
 
 _WHOLE_WORLD = _Bounds(-180.0, -85.0, 180.0, 85.0)
 
@@ -611,6 +616,31 @@ class _MapMixin:
                 max_chars=max_chars,
                 drawing=drawing,
             )
+
+    def map_knows(
+        self, archive: Archive, path: Path, question: MapQuestion, *, wait: bool
+    ) -> bool:
+        """Whether a map covers the places a question names.
+
+        Without ``wait``, a map that was not indexed yet knows its towns and
+        landmarks only.
+        """
+        bounds = _map_bounds(archive)
+        if bounds is None:
+            return False
+        lookup = _Lookup(self._map_indexes, archive, path, start=wait)
+        names = [question.place]
+        if question.ask in ("far", "route") and question.what:
+            names.append(question.what)
+        for name in names:
+            point = parse_coordinates(name)
+            if not (
+                bounds.cover(*point)
+                if point
+                else _find_places(archive, bounds, name, lookup)
+            ):
+                return False
+        return True
 
     def show_on_map(
         self,

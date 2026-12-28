@@ -292,6 +292,7 @@ class TestD45ArchiveNameInSearchQuery:
             {"path": "/zims/wikipedia_en_all_2026-02.zim"},
             {"path": "/zims/wikipedia_de_all_2026-02.zim"},
         ]
+        mock.fitting_archives.side_effect = RuntimeError("cannot tell them apart")
         out = handler.handle_zim_query("search wikipedia for cats")
         assert "No ZIM File Specified" in _text(out)
         assert not mock.search_zim_file.called
